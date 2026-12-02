@@ -1,12 +1,23 @@
 """UI smoke test + screenshots (desktop and phone) against the test stack. Fails on any JS error.
 Run in mcr.microsoft.com/playwright/python: USM_UI_URL=http://frontend:8080 python screens.py /out"""
 import os
+import struct
 import sys
+import zlib
 
 from playwright.sync_api import sync_playwright
 
 URL, OUT = os.environ["USM_UI_URL"], sys.argv[1]
 SIZES = {"desktop": (1366, 850), "phone": (390, 844)}
+
+
+def png(w=160, h=48):
+    """A real (decodable) solid-colour PNG for the logo upload test."""
+    def chunk(t, d):
+        return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
+    rows = b"".join(b"\x00" + bytes((79, 70, 229)) * w for _ in range(h))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
 
 with sync_playwright() as p:
     browser = p.chromium.launch()
@@ -49,10 +60,25 @@ with sync_playwright() as p:
         page.screenshot(path=f"{OUT}/{name}-6-users.png", full_page=True)
         page.goto(f"{URL}/#/audit"); page.wait_for_selector("text=Audit log")
         page.screenshot(path=f"{OUT}/{name}-7-audit.png", full_page=True)
+        page.goto(f"{URL}/#/settings"); page.wait_for_selector("text=Organization branding")
+        page.fill(".settings input.full", "Acme Corp")
+        page.set_input_files("input.file-in", files=[{"name": "logo.png", "mimeType": "image/png", "buffer": png()}])
+        page.wait_for_selector(".preview-wrap img.org-logo")
+        page.click("button:has-text('Save branding')"); page.wait_for_selector("text=Saved.")
+        page.screenshot(path=f"{OUT}/{name}-8-settings.png", full_page=True)
         width = page.evaluate("document.documentElement.scrollWidth")
         assert width <= w + 1, f"{name}: page scrolls horizontally ({width}px > {w}px)"
         page.click("#logout"); page.wait_for_selector("text=DEV LOGIN")
         assert page.locator("#top").is_hidden(), "header (Sign out) still visible after signing out"
+        assert page.inner_text(".login-main .org-name") == "Acme Corp", "org name missing on the sign-in page"
+        assert page.evaluate("document.querySelector('.login-main img.org-logo').naturalWidth") > 0, "org logo did not load"
+        page.screenshot(path=f"{OUT}/{name}-9-login-branded.png")
+        page.fill("input[type=email]", "admin@example.com"); page.click("text=Sign in (dev)"); page.wait_for_selector("text=stg--api")
+        page.goto(f"{URL}/#/settings"); page.wait_for_selector("text=Organization branding")
+        page.click(".logo-slot button:has-text('Remove')"); page.fill(".settings input.full", "")
+        page.click("button:has-text('Save branding')"); page.wait_for_selector("text=Saved.")
+        page.click("#logout"); page.wait_for_selector("text=DEV LOGIN")
+        assert page.locator(".login-main .org-block").count() == 0, "branding still shown after it was cleared"
         assert not errors, f"{name}: browser errors: {errors}"
         print(f"{name}: ok, no JS errors, no horizontal scroll")
         page.close()

@@ -46,6 +46,8 @@ const ICONS = {
   shield: '<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6l8-3z"/><path d="M9 12l2 2 4-4"/>',
   search: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>',
   inbox: '<path d="M3 13h5l1.5 3h5l1.5-3h5"/><path d="M5.5 5h13L21 13v6H3v-6z"/>',
+  settings: '<path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>',
+  upload: '<path d="M12 15V4M7 9l5-5 5 5"/><path d="M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/>',
   chevron: '<path d="M9 6l6 6-6 6"/>',
   check: '<circle cx="12" cy="12" r="9"/><path d="M8 12l3 3 5-6"/>',
   alert: '<path d="M12 3l10 18H2z"/><path d="M12 10v5M12 18h.01"/>',
@@ -127,18 +129,25 @@ function closeModal() {
 }
 
 // ---- views ---------------------------------------------------------------------------------------------------
+const orgBlock = (logo, orgName) => (logo || orgName ? h("div", { class: "org-block" },
+  logo ? h("img", { class: "org-logo", src: logo, alt: orgName ? `${orgName} logo` : "Organization logo" }) : "",
+  orgName ? h("div", { class: "org-name" }, orgName) : "") : "");
+const cardTop = () => [h("span", { class: "mark lg" }, icon("lock")), h("h2", {}, "Sign in")];
+
 async function viewLogin(q) {
   document.body.classList.add("login-page");
   const msg = { denied: "This account is not allowed. Ask an admin to add you.", oauth: "Google sign-in failed. Try again." }[q.get("e")];
   const feat = (i, title, text) => h("li", {}, h("span", { class: "fi" }, icon(i)), h("div", {}, h("b", {}, title), h("span", {}, text)));
+  const b = ME.branding || {};
   const side = h("aside", { class: "login-side" },
-    h("div", { class: "brand-lg" }, h("span", { class: "mark" }, icon("lock")), "Secret Manager"),
+    h("div", { class: "brand-lg" }, h("span", { class: "mark" }, icon("lock")), "Secret Manager",
+      b.org_name ? h("span", { class: "org-tag" }, b.org_name) : ""),
     h("h1", {}, "Every secret in one place. ", h("span", { class: "grad" }, "Every access on record.")),
     h("ul", { class: "features" },
       feat("eyeoff", "Hidden by default", "Values stay masked. A reveal needs the right role and a reason, and closes itself."),
       feat("history", "Versioned", "Each change is a new vault version you can compare and restore."),
       feat("shield", "Audited", "Every view and every change is written to the audit log.")));
-  const card = h("div", { class: "login-card" }, h("span", { class: "mark lg" }, icon("lock")), h("h2", {}, "Sign in"),
+  const card = h("div", { class: "login-card" }, ...cardTop(),
     ME.banner ? h("span", { class: `banner ${envKind(ME.banner)}` }, ME.banner) : "",
     msg ? h("p", { class: "alert" }, icon("alert"), h("span", {}, msg)) : "");
   if (ME.dev_login) {
@@ -154,7 +163,8 @@ async function viewLogin(q) {
     card.append(h("p", { class: "muted" }, "Use your company Google account."), g);
   }
   card.append(h("p", { class: "fine" }, "Access is granted by an admin."));
-  return h("div", { class: "login-wrap" }, side, h("section", { class: "login-main" }, card));
+  return h("div", { class: "login-wrap" }, side,
+    h("section", { class: "login-main" }, h("div", { class: "login-stack" }, orgBlock(b.logo, b.org_name), card)));
 }
 
 async function viewVaults() {
@@ -409,6 +419,61 @@ async function viewAudit() {
     h("div", { class: "toolbar" }, filter), h("div", { class: "card" }, h("table", {}, tbody)));
 }
 
+async function viewSettings() {
+  const s = await api("GET", "/api/settings/branding");
+  let file = null, remove = false, preview = s.logo;
+  const name = h("input", { class: "full", value: s.org_name || "", maxlength: "80", placeholder: "e.g. Acme Corp", autocomplete: "off" });
+  const fileIn = h("input", { type: "file", accept: "image/png,image/jpeg,image/webp", class: "file-in" });
+  const err = h("p", { class: "alert", hidden: true });
+  const fail = (m) => { err.replaceChildren(icon("alert"), h("span", {}, m)); err.hidden = false; };
+  const card = h("div", { class: "login-stack" });
+  const slot = h("div", { class: "logo-slot" });
+  const draw = () => {
+    card.replaceChildren(orgBlock(preview, name.value.trim()),
+      h("div", { class: "login-card" }, ...cardTop(), h("div", { class: "gbtn fake" }, "Sign in with Google")));
+    slot.replaceChildren(preview ? h("img", { src: preview, alt: "Current logo" }) : h("span", { class: "mark" }, icon("lock")),
+      h("div", { class: "slot-text" }, h("b", {}, preview ? (file ? file.name : "Current logo") : "No logo"),
+        h("span", { class: "muted" }, "PNG, JPEG or WebP, up to 256 KB. A wide logo on a transparent background looks best.")),
+      h("div", { class: "slot-acts" },
+        btn({ type: "button", class: "secondary sm", onclick: () => fileIn.click() }, "upload", preview ? "Replace" : "Upload"),
+        preview ? btn({ type: "button", class: "ghost danger sm", onclick: () => { file = null; remove = true; preview = null; fileIn.value = ""; draw(); } }, "trash", "Remove") : ""));
+  };
+  fileIn.addEventListener("change", () => {
+    err.hidden = true;
+    const f = fileIn.files[0];
+    if (!f) return;
+    if (!/^image\/(png|jpeg|webp)$/.test(f.type)) { fileIn.value = ""; return fail("Use a PNG, JPEG or WebP image. SVG is not allowed."); }
+    if (f.size > 256 * 1024) { fileIn.value = ""; return fail("The logo must be 256 KB or smaller."); }
+    const rd = new FileReader();
+    rd.onload = () => { file = f; remove = false; preview = rd.result; draw(); };
+    rd.readAsDataURL(f);
+  });
+  name.addEventListener("input", draw);
+  const save = btn({ type: "button", onclick: async () => {
+    err.hidden = true; save.disabled = true;
+    const f = new FormData();
+    f.append("org_name", name.value.trim());
+    if (file) f.append("logo", file);
+    if (remove) f.append("remove_logo", "true");
+    try {
+      ME.branding = await api("PUT", "/api/settings/branding", f);
+      toast("Saved. The sign-in page now shows this branding."); route();
+    } catch (x) { fail(x.message); save.disabled = false; }
+  } }, "check", "Save branding");
+  draw();
+  return h("div", {}, crumbs({ label: "Settings" }), pageHead("settings", "Settings"),
+    h("p", { class: "muted" }, "Only admins can change these settings. Every change is written to the audit log."),
+    h("div", { class: "settings" },
+      h("div", { class: "card" }, h("h3", {}, "Organization branding"),
+        h("label", { class: "field" }, "Organization name", name),
+        h("div", { class: "field" }, "Logo", slot, fileIn),
+        err,
+        h("div", { class: "form-foot" },
+          s.updated_by ? h("span", { class: "muted" }, `Last changed by ${s.updated_by} · ${ago(s.updated_at)}`) : h("span"),
+          save)),
+      h("div", {}, h("h3", { class: "preview-title" }, "Sign-in page preview"), h("div", { class: "preview-wrap" }, card))));
+}
+
 async function viewUsers() {
   const users = await api("GET", "/api/users");
   const roleColor = { admin: "err", editor: "primary", viewer: "" };
@@ -452,7 +517,7 @@ async function route() {
   if (!ME.user && p[0] !== "login") { location.hash = "#/login"; return; }
   document.body.classList.toggle("login-page", p[0] === "login");
   $("#top").hidden = !ME.user;
-  const section = p[0] === "audit" ? "audit" : p[0] === "users" ? "users" : "vaults";
+  const section = ["audit", "users", "settings"].includes(p[0]) ? p[0] : "vaults";
   document.querySelectorAll("[data-nav]").forEach((a) => a.classList.toggle("active", a.dataset.nav === section));
   view.replaceChildren(h("div", { class: "loading" }, h("div", { class: "spinner" })));
   try {
@@ -463,6 +528,7 @@ async function route() {
     else if (p[0] === "v") node = await viewBundles(p[1], q);
     else if (p[0] === "audit" && can("admin")) node = await viewAudit();
     else if (p[0] === "users" && can("admin")) node = await viewUsers();
+    else if (p[0] === "settings" && can("admin")) node = await viewSettings();
     else node = await viewVaults();
     labelTables(node);
     view.replaceChildren(node);

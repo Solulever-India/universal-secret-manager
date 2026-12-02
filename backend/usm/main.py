@@ -1,11 +1,14 @@
 """Universal Secret Manager API. Secret values are write-only: never returned, logged or echoed."""
 from __future__ import annotations
 
+import hashlib
 import hmac
+import logging
 import secrets
+import unicodedata
 
 from authlib.integrations.starlette_client import OAuth, OAuthError
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel
 from starlette.middleware.sessions import SessionMiddleware
@@ -133,9 +136,21 @@ async def auth_logout(request: Request):
     return {"ok": True}
 
 
+log = logging.getLogger("usm")
+
+
+def branding_public() -> dict:
+    try:
+        b = db.get_branding()
+    except Exception:  # noqa: BLE001 - branding must never block sign-in
+        log.exception("branding unavailable")
+        return {"org_name": None, "logo": None}
+    return {"org_name": b["org_name"], "logo": f"/api/branding/logo?v={b['logo_hash'][:12]}" if b["logo_hash"] else None}
+
+
 @app.get("/api/me")
 async def me(request: Request):
-    base = {"instance": S.instance_name, "banner": S.banner, "dev_login": S.dev_login}
+    base = {"instance": S.instance_name, "banner": S.banner, "dev_login": S.dev_login, "branding": branding_public()}
     try:
         u = session_user(request)
     except HTTPException:
@@ -324,6 +339,56 @@ async def put_user(request: Request, body: UserIn, user: User = Depends(needs("a
     db.upsert_user(email, body.role, body.active, user.email)
     db.audit(user.email, "set_user", True, client_ip=ip(request), target=email, role=body.role, active=body.active)
     return {"ok": True}
+
+
+LOGO_MAX = 256 * 1024
+NAME_MAX = 80
+
+
+def logo_type(data: bytes) -> str | None:
+    """Detect the image type from its bytes. SVG is refused on purpose: it can carry script."""
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if len(data) > 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+@app.get("/api/branding/logo")
+async def branding_logo():
+    logo = db.get_logo()
+    if not logo:
+        raise HTTPException(404, "no logo set")
+    return Response(logo[0], media_type=logo[1], headers={"Content-Disposition": "inline; filename=logo"})
+
+
+@app.get("/api/settings/branding")
+async def get_settings_branding(user: User = Depends(needs("admin"))):
+    b = db.get_branding()
+    return {**branding_public(), "updated_at": b["updated_at"], "updated_by": b["updated_by"]}
+
+
+@app.put("/api/settings/branding")
+async def put_settings_branding(request: Request, org_name: str = Form(""), remove_logo: bool = Form(False),
+                                logo: UploadFile | None = File(None), user: User = Depends(needs("admin"))):
+    name = "".join(ch for ch in unicodedata.normalize("NFC", org_name) if unicodedata.category(ch)[0] != "C").strip()
+    if len(name) > NAME_MAX:
+        raise HTTPException(400, f"organization name is too long (max {NAME_MAX} characters)")
+    data, kind = None, None
+    if logo and logo.filename:
+        data = await logo.read(LOGO_MAX + 1)
+        if len(data) > LOGO_MAX:
+            raise HTTPException(413, f"logo is too large (max {LOGO_MAX // 1024} KB)")
+        kind = logo_type(data)
+        if not kind:
+            raise HTTPException(400, "logo must be a PNG, JPEG or WebP image (SVG is not allowed)")
+    keep = data is None and not remove_logo
+    db.set_branding(name or None, data, kind, keep, user.email)
+    db.audit(user.email, "set_branding", True, client_ip=ip(request), org_name=name or None,
+             logo="kept" if keep else "removed" if data is None else f"{kind} {len(data)} bytes sha256:{hashlib.sha256(data).hexdigest()[:16]}")
+    return branding_public()
 
 
 @app.exception_handler(HTTPException)

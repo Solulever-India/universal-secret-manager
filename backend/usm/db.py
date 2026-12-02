@@ -51,6 +51,28 @@ class DB:
         with self.pool.connection() as c:
             return c.execute("SELECT count(*) AS n FROM users WHERE role = 'admin' AND active").fetchone()["n"]
 
+    # ---- branding ----
+    def get_branding(self) -> dict:
+        with self.pool.connection() as c:
+            row = c.execute("""SELECT org_name, logo_type, md5(logo) AS logo_hash, updated_at, updated_by
+                               FROM branding WHERE id = 1""").fetchone()
+        return row or {"org_name": None, "logo_type": None, "logo_hash": None, "updated_at": None, "updated_by": None}
+
+    def get_logo(self) -> tuple[bytes, str] | None:
+        with self.pool.connection() as c:
+            row = c.execute("SELECT logo, logo_type FROM branding WHERE id = 1 AND logo IS NOT NULL").fetchone()
+        return (bytes(row["logo"]), row["logo_type"]) if row else None
+
+    def set_branding(self, org_name: str | None, logo: bytes | None, logo_type: str | None, keep_logo: bool, by: str) -> None:
+        with self.pool.connection() as c:
+            c.execute("""INSERT INTO branding (id, org_name, logo, logo_type, updated_at, updated_by)
+                         VALUES (1, %(n)s, %(l)s, %(t)s, now(), %(by)s)
+                         ON CONFLICT (id) DO UPDATE SET org_name = EXCLUDED.org_name,
+                           logo = CASE WHEN %(keep)s THEN branding.logo ELSE EXCLUDED.logo END,
+                           logo_type = CASE WHEN %(keep)s THEN branding.logo_type ELSE EXCLUDED.logo_type END,
+                           updated_at = now(), updated_by = EXCLUDED.updated_by""",
+                      {"n": org_name, "l": logo, "t": logo_type, "keep": keep_logo, "by": by})
+
     # ---- audit ----
     def audit(self, actor: str, action: str, ok: bool, vault: str | None = None, bundle: str | None = None,
               key: str | None = None, from_version: str | None = None, to_version: str | None = None,

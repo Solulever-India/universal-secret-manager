@@ -220,3 +220,36 @@ def test_logout(admin):
     c = client("admin@example.com")
     assert c.post("/auth/logout").status_code == 200
     assert c.get(f"{V}/bundles").status_code == 401
+
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
+
+
+def test_branding(admin, users):
+    editor, _ = users
+    anon = client()
+    assert editor.put("/api/settings/branding", data={"org_name": "x"}).status_code == 403
+    assert anon.put("/api/settings/branding", data={"org_name": "x"}).status_code == 401
+    no_csrf = client("admin@example.com"); del no_csrf.headers["x-csrf-token"]
+    assert no_csrf.put("/api/settings/branding", data={"org_name": "x"}).status_code == 400
+
+    r = admin.put("/api/settings/branding", data={"org_name": "  Acme\u0000 Corp  "}, files={"logo": ("l.png", PNG, "image/png")})
+    assert r.status_code == 200, r.text
+    me = anon.get("/api/me").json()["branding"]
+    assert me["org_name"] == "Acme Corp" and me["logo"].startswith("/api/branding/logo?v=")
+    logo = anon.get("/api/branding/logo")
+    assert logo.status_code == 200 and logo.headers["content-type"] == "image/png" and logo.content == PNG
+
+    svg = b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'
+    assert admin.put("/api/settings/branding", data={"org_name": "Acme"}, files={"logo": ("l.png", svg, "image/png")}).status_code == 400
+    big = b"\x89PNG\r\n\x1a\n" + b"\x00" * (256 * 1024)
+    assert admin.put("/api/settings/branding", data={"org_name": "Acme"}, files={"logo": ("l.png", big, "image/png")}).status_code == 413
+    assert admin.put("/api/settings/branding", data={"org_name": "A" * 81}).status_code == 400
+    assert anon.get("/api/branding/logo").content == PNG                 # rejected uploads changed nothing
+
+    assert admin.put("/api/settings/branding", data={"org_name": "Acme 2"}).status_code == 200
+    assert anon.get("/api/me").json()["branding"]["logo"], "saving the name only must keep the logo"
+    assert admin.put("/api/settings/branding", data={"org_name": "", "remove_logo": "true"}).status_code == 200
+    assert anon.get("/api/me").json()["branding"] == {"org_name": None, "logo": None}
+    assert anon.get("/api/branding/logo").status_code == 404
+    assert any(a["action"] == "set_branding" for a in admin.get("/api/audit?limit=20").json())
