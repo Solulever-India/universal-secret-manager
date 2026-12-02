@@ -232,6 +232,39 @@ async function viewVaults() {
       h("span", { class: "name" }, icon("vault"), v.label), h("span", { class: v.kind === "error" ? "sub err" : "sub" }, v.location)))));
 }
 
+// New bundle <env>--<group> with its first key (only when the vault config enables it for the user's role).
+const NAME_PART = /^[A-Za-z0-9_]+(-[A-Za-z0-9_]+)*$/;
+function newBundleFlow(vid, envNames, env) {
+  const list = h("datalist", { id: "env-list" }, envNames.map((e) => h("option", { value: e })));
+  const preview = h("code", {}, "<env>--<group>");
+  const name = () => `${$("#dlg [name=env]").value.trim()}--${$("#dlg [name=group]").value.trim()}`;
+  const upd = () => (preview.textContent = name());
+  modal("New bundle", [
+    { node: h("label", {}, "Environment", h("input", { name: "env", class: "full", list: "env-list", value: env || "", autocomplete: "off",
+      spellcheck: "false", placeholder: envNames[0] || "e.g. qa1", oninput: upd }), list) },
+    { node: h("label", {}, "Group", h("input", { name: "group", class: "full", autocomplete: "off", spellcheck: "false",
+      placeholder: "e.g. backend", oninput: upd })) },
+    { node: h("p", { class: "muted" }, "Bundle name: ", preview) },
+    { name: "key", label: "First key", placeholder: "my-secret__DB_PASSWORD" },
+    { name: "value", label: "Value (hidden while typing)", type: "textarea", masked: true },
+    { node: h("label", { class: "inline" }, h("input", { type: "checkbox", onchange: (e) => $("#dlg textarea").classList.toggle("masked", !e.target.checked) }), " show while typing") },
+    { name: "file", label: "…or upload a file (certificates, JSON)", type: "file" },
+    { node: h("p", { class: "muted" }, "Created in the vault as version 1. Add more keys on the next page.") },
+  ], "Create bundle", async (v) => {
+    const e = v.env.trim(), g = v.group.trim(), k = v.key.trim();
+    if (!NAME_PART.test(e) || !NAME_PART.test(g)) throw new Error("environment and group: letters, digits, _ and single - only");
+    if (!k) throw new Error("first key name required");
+    if (!v.value && !v.file) throw new Error("enter a value or choose a file");
+    const f = new FormData();
+    f.append("bundle", `${e}--${g}`); f.append("key", k);
+    if (v.file) f.append("file", v.file); else f.append("value", v.value);
+    const r = await api("POST", `/api/vaults/${enc(vid)}/bundles`, f);
+    closeModal(); toast(`Created ${r.bundle} (version ${r.version})`);
+    location.hash = `#/v/${enc(vid)}/b/${enc(r.bundle)}`;
+  });
+  upd();
+}
+
 async function viewBundles(vid, q) {
   const [vaults, bundles] = await Promise.all([api("GET", "/api/vaults"), api("GET", `/api/vaults/${enc(vid)}/bundles`)]);
   const v = vaults.find((x) => x.id === vid);
@@ -244,6 +277,8 @@ async function viewBundles(vid, q) {
   if (active == null) { try { active = localStorage.getItem(storeKey) || ""; } catch { active = ""; } }
   if (active && !envs[active]) active = "";
   let sel = 0, rows = [];
+  const canCreate = v?.create_role && can(v.create_role);
+  const newBtn = (cls) => btn({ class: cls, onclick: () => newBundleFlow(vid, envNames, active) }, "plus", "New bundle");
 
   const search = h("input", { class: "search", type: "search", value: q.get("q") || "", autocomplete: "off", spellcheck: "false",
     placeholder: `Search ${bundles.length} bundles in ${envNames.length} environments`, "aria-label": "Search bundles" });
@@ -298,6 +333,7 @@ async function viewBundles(vid, q) {
       h("div", { class: "brows" }, bs.map((b) => { const r = row(e, b); rows.push(r); return r; })))));
     if (!groups.length) {
       const box = empty("search", t.length ? `No bundles match "${search.value.trim()}"${active ? ` in ${active}` : ""}.` : "No bundles here.");
+      if (!t.length && canCreate) box.append(newBtn(""));
       if (active && total) box.append(h("button", { type: "button", class: "secondary", onclick: () => choose("") }, `Show ${total} match${total > 1 ? "es" : ""} in all environments`));
       list.append(box);
     }
@@ -325,7 +361,7 @@ async function viewBundles(vid, q) {
 
   return h("div", {},
     crumbs({ label: "Vaults", href: "#/" }, { label: v?.label || vid }),
-    pageHead("vault", v?.label || vid),
+    canCreate ? (() => { const hd = pageHead("vault", v?.label || vid); hd.append(h("span", { class: "spacer" }), newBtn("")); return hd; })() : pageHead("vault", v?.label || vid),
     h("div", { class: "meta" }, v?.location ? h("span", { class: "muted" }, v.location) : "",
       h("span", { class: "pill primary" }, `${bundles.length} bundles`), h("span", { class: "pill" }, `${envNames.length} environments`),
       h("span", { class: "pill" }, `role: ${ME.role}`)),

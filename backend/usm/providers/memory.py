@@ -11,6 +11,7 @@ class MemoryVault(VaultProvider):
     kind = "memory"
     can_destroy_versions = True
     can_delete_bundles = True
+    can_create_bundles = True
 
     def __init__(self, cfg: dict):
         super().__init__(cfg)

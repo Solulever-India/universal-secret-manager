@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 KEY_RE = re.compile(r"^[A-Za-z0-9_.-]{1,200}$")
+BUNDLE_RE = re.compile(r"^[A-Za-z0-9_-]{1,255}$")        # also a valid GCP / AWS / Azure secret name
 
 
 class ProviderError(Exception):
@@ -31,7 +32,8 @@ class Version:
 class VaultProvider(ABC):
     kind = "abstract"
     can_destroy_versions = False      # providers that can permanently delete a single old version set this
-    can_delete_bundles = False        # providers that can delete and re-create a whole bundle set this
+    can_delete_bundles = False        # providers that can delete a whole bundle set this
+    can_create_bundles = False        # providers that can create a new bundle set this
 
     def __init__(self, cfg: dict):
         self.cfg = cfg
@@ -78,9 +80,11 @@ class VaultProvider(ABC):
         self._delete(bundle)
 
     def create_bundle(self, bundle: str, data: dict) -> str:
-        """Re-create a deleted bundle from its backup. Refuses if a bundle with that name exists."""
+        """Create a bundle (new, or re-created from a backup). Refuses if a bundle with that name exists."""
         self.check_bundle(bundle)
-        if not self.can_delete_bundles:
+        if not BUNDLE_RE.match(bundle):
+            raise ProviderError("bundle name: letters, digits, _ and - only (max 255)")
+        if not self.can_create_bundles:
             raise ProviderError("this vault does not support creating bundles")
         if any(b.name == bundle for b in self.list_bundles()):
             raise ProviderError(f"{bundle} already exists")

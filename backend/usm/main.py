@@ -21,6 +21,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from usm import config
 from usm.db import DB, RANK, ROLES
 from usm.providers import ProviderError, make_provider
+from usm.providers.base import KEY_RE
 
 S = config.load()
 db = DB(S.database_url)
@@ -195,6 +196,12 @@ def bundle_delete_allowed(vid: str) -> bool:
     return bool(vid in VAULTS and VAULTS[vid][1].can_delete_bundles and VAULT_CFG[vid].get("allow_bundle_delete") and FERNET)
 
 
+def bundle_create_role(vid: str) -> str | None:
+    """Role needed to create bundles in this vault (config `bundle_create_role`); None = creating is off."""
+    role = VAULT_CFG.get(vid, {}).get("bundle_create_role")
+    return role if role in ROLES and vid in VAULTS and VAULTS[vid][1].can_create_bundles else None
+
+
 def is_prod_bundle(bundle: str) -> bool:
     return "--" in bundle and bool(PROD_ENV.search(bundle.split("--", 1)[0]))
 
@@ -202,7 +209,7 @@ def is_prod_bundle(bundle: str) -> bool:
 @app.get("/api/vaults")
 async def list_vaults(user: User = Depends(needs("viewer"))):
     ok = [{"id": vid, "label": label, "location": p.location(), "kind": p.kind, "can_destroy_versions": p.can_destroy_versions,
-           "can_delete_bundles": bundle_delete_allowed(vid)}
+           "can_delete_bundles": bundle_delete_allowed(vid), "create_role": bundle_create_role(vid)}
           for vid, (label, p) in VAULTS.items()]
     return ok + [{"id": vid, "label": label, "location": err, "kind": "error"} for vid, (label, err) in VAULT_ERRORS.items()]
 
@@ -210,6 +217,37 @@ async def list_vaults(user: User = Depends(needs("viewer"))):
 @app.get("/api/vaults/{vid}/bundles")
 async def list_bundles(vid: str, user: User = Depends(needs("viewer"))):
     return [{"name": b.name, "updated": b.updated} for b in provider_call(vault(vid).list_bundles)]
+
+
+@app.post("/api/vaults/{vid}/bundles")
+async def create_bundle(request: Request, vid: str, bundle: str = Form(...), key: str = Form(...), value: str = Form(""),
+                        file: UploadFile | None = File(None), user: User = Depends(needs("viewer"))):
+    """New bundle with its first key. Allowed only when the vault config sets bundle_create_role."""
+    role = bundle_create_role(vid)
+    if not role:
+        raise HTTPException(403, "creating bundles is not enabled for this vault")
+    if not user.can(role):
+        raise HTTPException(403, f"needs role '{role}'")
+    raw = await file.read() if file and file.filename else value.replace("\r\n", "\n").encode()
+    if len(raw) > S.max_value_bytes:
+        raise HTTPException(413, f"value too large (max {S.max_value_bytes // 1024} KB)")
+    try:
+        val = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise HTTPException(400, "value must be UTF-8 text (base64-encode binary files first)")
+    bundle, key = bundle.strip(), key.strip()
+    if not KEY_RE.match(key):
+        raise HTTPException(400, "key name: letters, digits, _ . - only (max 200)")
+    if val == "":
+        raise HTTPException(400, "the first key needs a value")
+    try:
+        new = vault(vid).create_bundle(bundle, {key: val})
+    except ProviderError as e:
+        db.audit(user.email, "create_bundle", False, vid, bundle, key, client_ip=ip(request), reason=str(e))
+        raise HTTPException(409, str(e))
+    db.audit(user.email, "create_bundle", True, vid, bundle, key, None, new, client_ip=ip(request),
+             source="file" if file and file.filename else "form")
+    return {"bundle": bundle, "version": new}
 
 
 @app.get("/api/vaults/{vid}/bundles/{bundle}")

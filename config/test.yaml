@@ -17,6 +17,7 @@ vaults:
     label: Test vault
     provider: memory
     allow_bundle_delete: true
+    bundle_create_role: editor
     memory:
       bundle_filter: "--"
       seed:

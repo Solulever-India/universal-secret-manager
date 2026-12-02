@@ -80,6 +80,10 @@ Non-secret settings live in `config/config.yaml` (see the example). Secrets are 
 
 `backup_key` encrypts the copy kept when a bundle is deleted. Keep it with your other secrets; a backup made with a lost key cannot be restored. On an existing install, add it with `init-secrets.sh` (it keeps the files that already exist) before upgrading, otherwise `docker compose up` fails.
 
+### Creating bundles
+
+Off by default. To allow it for a vault, set `bundle_create_role: editor` (or `admin`) on that vault in the config. Users with that role see **New bundle** on the vault page: they choose an environment and a group (the bundle is named `<env>--<group>`) and its first key. A name that already exists is refused. Every create is in the audit log.
+
 ### Deleting bundles
 
 Off by default. To allow it for a vault, set `allow_bundle_delete: true` on that vault in the config. Then admins can delete a bundle from its edit menu when:
@@ -95,7 +99,7 @@ Run **one instance per trust boundary**, e.g. separate instances for non-prod an
 
 | Provider | Minimum permissions |
 |---|---|
-| GCP | `roles/secretmanager.viewer`, `secretAccessor`, `secretVersionAdder` on the project; for bundle delete/restore also `secretmanager.secrets.delete` and `secretmanager.secrets.create` |
+| GCP | `roles/secretmanager.viewer`, `secretAccessor`, `secretVersionAdder` on the project; for creating bundles also `secretmanager.secrets.create`; for bundle delete/restore also `secretmanager.secrets.delete` |
 | Azure | Key Vault Secrets Officer (or get/list/set) |
 | AWS | `secretsmanager:ListSecrets`, `GetSecretValue`, `PutSecretValue`, `ListSecretVersionIds` |
 

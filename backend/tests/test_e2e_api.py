@@ -217,6 +217,33 @@ def test_key_groups(admin, users):
     assert_no_values(audit, list(vals.values()) + ["grp-value-a-new", "grp-value-c-333", "plain-value-444"])
 
 
+def test_create_bundle(admin, users):
+    editor, viewer = users
+    vaults = admin.get("/api/vaults").json()
+    assert vaults[0]["create_role"] == "editor"
+    new = lambda c, **d: c.post(f"{V}/bundles", data={"bundle": "tmp--created", "key": "app__K", "value": "created-value-555", **d})  # noqa: E731
+    assert new(viewer).status_code == 403
+    nocsrf = client("editor@example.com"); del nocsrf.headers["x-csrf-token"]
+    assert new(nocsrf).status_code == 400
+    assert new(editor, value="").status_code == 400
+    assert new(editor, key="bad key!").status_code == 400
+    assert new(editor, bundle="no-separator").status_code == 409                          # outside bundle_filter "--"
+    assert new(editor, bundle="bad name--x!").status_code == 409
+    r = new(editor)
+    assert r.status_code == 200 and r.json() == {"bundle": "tmp--created", "version": "1"}, r.text
+    assert new(editor).status_code == 409                                                   # already exists
+    assert new(editor, bundle="stg--api").status_code == 409
+    assert admin.get(f"{V}/bundles/tmp--created").json()["keys"] == ["app__K"]
+    r = admin.post(f"{V}/bundles/tmp--created/keys/app__K/reveal", json={"reason": "check created"})
+    assert r.json()["value"] == "created-value-555"
+    audit = admin.get("/api/audit?limit=30").text
+    assert '"create_bundle"' in audit
+    assert_no_values(audit, ["created-value-555"])
+    r = admin.post(f"{V}/bundles/tmp--created/delete", json={"confirm": "tmp--created", "reason": "cleanup after create test"})
+    assert r.status_code == 200, r.text
+    assert "tmp--created" not in [b["name"] for b in admin.get(f"{V}/bundles").json()]
+
+
 def test_version_delete_rules(admin, users):
     editor, viewer = users
     b = f"{V}/bundles/stg--api"

@@ -125,6 +125,15 @@ with sync_playwright() as p:
         page.fill("input[name=confirm]", "stg--web"); page.click("#dlg-ok"); page.wait_for_selector("text=Restored stg--web")
         page.screenshot(path=f"{OUT}/{name}-7c-deleted-bundles.png", full_page=True)
         page.goto(f"{URL}/#/v/test/b/stg--web"); page.wait_for_selector(".krow")
+        page.goto(f"{URL}/#/v/test"); page.wait_for_selector("text=stg--web")
+        page.click(".page-head button:has-text('New bundle')"); page.wait_for_selector("dialog[open] >> text=Bundle name")
+        page.fill("[name=env]", "uitest"); page.fill("[name=group]", f"b{name}")
+        assert page.inner_text("dialog code") == f"uitest--b{name}", "bundle name preview"
+        page.fill("[name=key]", "app__K"); page.fill("textarea[name=value]", "ui-created-value")
+        page.screenshot(path=f"{OUT}/{name}-7d-new-bundle.png"); page.click("#dlg-ok")
+        page.wait_for_selector(f"text=Created uitest--b{name}"); page.wait_for_selector(".krow >> text=K")
+        page.click(".toolbar button:has-text('Delete bundle')"); page.fill("input[name=reason]", "UI test cleanup")
+        page.fill("input[name=confirm]", f"uitest--b{name}"); page.click("#dlg-ok"); page.wait_for_selector("text=A backup was kept")
         page.goto(f"{URL}/#/settings"); page.wait_for_selector("text=Organization branding")
         page.fill(".settings input.full", "Acme Corp")
         page.set_input_files("input.file-in", files=[{"name": "logo.png", "mimeType": "image/png", "buffer": png()}])
@@ -149,14 +158,15 @@ with sync_playwright() as p:
         page.close()
 
     # role checks in the browser: viewer = names only, editor = add/update only (users created by the API tests)
-    expect = {"viewer@example.com": {"bundle": ["Open", "Versions"], "group": [], "View": 0, "Update": 0, "Delete": 0, "Add key": 0},
-              "editor@example.com": {"bundle": ["Open", "Add key", "Versions"], "group": ["Edit values"], "View": 0, "Update": 1, "Delete": 0, "Add key": 1}}
+    expect = {"viewer@example.com": {"new": 0, "bundle": ["Open", "Versions"], "group": [], "View": 0, "Update": 0, "Delete": 0, "Add key": 0},
+              "editor@example.com": {"new": 1, "bundle": ["Open", "Add key", "Versions"], "group": ["Edit values"], "View": 0, "Update": 1, "Delete": 0, "Add key": 1}}
     for email, want in expect.items():
         page = browser.new_page(viewport={"width": 1366, "height": 850})
         page.goto(f"{URL}/#/login"); page.wait_for_selector("text=DEV LOGIN")
         page.fill("input[type=email]", email); page.click("text=Sign in (dev)")
         page.wait_for_selector("text=stg--api")
-        got = {"bundle": menu_items(page, ".brow:has-text('stg--api') .icon-btn")}
+        got = {"new": int(page.locator("button:has-text('New bundle')").count() > 0),
+               "bundle": menu_items(page, ".brow:has-text('stg--api') .icon-btn")}
         page.keyboard.press("Escape")
         page.click("text=stg--api"); page.wait_for_selector("text=DB_PASSWORD")
         got["group"] = menu_items(page, ".secret-head .icon-btn >> nth=0") if page.locator(".secret-head .icon-btn").count() else []
