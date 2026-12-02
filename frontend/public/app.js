@@ -135,15 +135,16 @@ window.addEventListener("hashchange", () => closeOpenMenu?.());
 
 const isProdEnv = (env) => /(^|[-_])prod(uction)?$/i.test(env);
 // Delete a whole bundle: admin only, never prod, type the full name + a reason. The server keeps an encrypted backup.
-function deleteBundleFlow(vid, bundle, after) {
+function deleteBundleFlow(vid, bundle, after, isEmpty = false) {
   modal(`Delete bundle ${bundle}?`, [
-    { node: h("p", { class: "alert" }, icon("alert"), h("span", {}, "Workloads that read this bundle stop getting their secrets on the next sync.")) },
-    { node: h("p", { class: "muted" }, "An encrypted copy of the current version is kept, so an admin can restore it from Settings → Deleted bundles. Older versions are gone with the bundle.") },
+    ...(isEmpty ? [{ node: h("p", {}, "This bundle has no keys. It is removed from the vault together with its old versions.") }] : [
+      { node: h("p", { class: "alert" }, icon("alert"), h("span", {}, "Workloads that read this bundle stop getting their secrets on the next sync.")) },
+      { node: h("p", { class: "muted" }, "An encrypted copy of the current version is kept, so an admin can restore it from Settings → Deleted bundles. Older versions are gone with the bundle.") }]),
     { name: "reason", label: "Why are you deleting it?", placeholder: "e.g. TICKET-123 environment decommissioned" },
     { name: "confirm", label: "Type the full bundle name to confirm", placeholder: bundle }],
     "Delete bundle", async (v) => {
       await api("POST", `/api/vaults/${enc(vid)}/bundles/${enc(bundle)}/delete`, { confirm: v.confirm.trim(), reason: v.reason.trim() });
-      closeModal(); toast(`Deleted ${bundle}. A backup was kept.`); after();
+      closeModal(); toast(isEmpty ? `Deleted ${bundle}.` : `Deleted ${bundle}. A backup was kept.`); after();
     }, { danger: true });
 }
 
@@ -278,6 +279,17 @@ async function viewBundles(vid, q) {
   if (active && !envs[active]) active = "";
   let sel = 0, rows = [];
   const canCreate = v?.create_role && can(v.create_role);
+  const canDeleteEnv = (e) => e && e !== "other" && can("admin") && v?.bundle_delete && !isProdEnv(e);
+  const deleteEnv = (e) => modal(`Delete environment ${e}?`, [
+      { node: h("p", {}, `${envs[e].length > 1 ? `Removes all ${envs[e].length} bundles` : "Removes the only bundle"} of ${e} from the vault. Only possible when every bundle has no keys - otherwise nothing is deleted.`) },
+      { name: "reason", label: "Why are you deleting it?", placeholder: "e.g. test environment no longer used" },
+      { name: "confirm", label: "Type the environment name to confirm", placeholder: e }],
+    "Delete environment", async (x) => {
+      const r = await api("POST", `/api/vaults/${enc(vid)}/envs/${enc(e)}/delete`, { confirm: x.confirm.trim(), reason: x.reason.trim() });
+      closeModal(); toast(`Deleted environment ${e} (${r.deleted.length} bundle${r.deleted.length > 1 ? "s" : ""}).`);
+      try { localStorage.setItem(storeKey, ""); } catch { /* storage blocked */ }
+      history.replaceState(null, "", `#/v/${enc(vid)}`); route();
+    }, { danger: true });
   const newBtn = (cls) => btn({ class: cls, onclick: () => newBundleFlow(vid, envNames, active) }, "plus", "New bundle");
 
   const search = h("input", { class: "search", type: "search", value: q.get("q") || "", autocomplete: "off", spellcheck: "false",
@@ -338,7 +350,9 @@ async function viewBundles(vid, q) {
       list.append(box);
     }
     head.replaceChildren(active ? envBadge(active) : h("b", {}, "All environments"),
-      h("span", { class: "muted" }, `${rows.length} bundle${rows.length === 1 ? "" : "s"}${t.length ? " match" : ""}`));
+      h("span", { class: "muted" }, `${rows.length} bundle${rows.length === 1 ? "" : "s"}${t.length ? " match" : ""}`),
+      canDeleteEnv(active) ? h("span", { class: "spacer" }) : "",
+      canDeleteEnv(active) ? btn({ class: "ghost danger sm", onclick: () => deleteEnv(active) }, "trash", "Delete environment") : "");
     sel = Math.max(0, Math.min(sel, rows.length - 1));
     highlight();
   };
@@ -542,7 +556,8 @@ async function viewBundle(vid, bundle, q) {
   };
   filter.addEventListener("input", render); render();
 
-  const canDeleteBundle = can("admin") && vaults.find((x) => x.id === vid)?.can_delete_bundles && !isProdEnv(env);
+  const delMode = vaults.find((x) => x.id === vid)?.bundle_delete;
+  const canDeleteBundle = can("admin") && !isProdEnv(env) && (delMode === "full" || (delMode === "empty" && !b.keys.length));
   const page = h("div", {},
     crumbs({ label: "Vaults", href: "#/" }, { label: vid, href: `#/v/${enc(vid)}` }, { label: bundle }),
     h("div", { class: "page-head" }, envBadge(env), h("h2", {}, h("code", {}, bundle))),
@@ -551,7 +566,7 @@ async function viewBundle(vid, bundle, q) {
     h("div", { class: "toolbar" }, filter, h("span", { class: "spacer" }),
       h("a", { href: `#/v/${enc(vid)}/b/${enc(bundle)}/versions` }, btn({ class: "secondary" }, "history", "Versions")),
       can("editor") ? btn({ onclick: () => setValue(null, "create") }, "plus", "Add key") : "",
-      canDeleteBundle ? btn({ class: "ghost danger", onclick: () => deleteBundleFlow(vid, bundle, () => (location.hash = `#/v/${enc(vid)}`)) }, "trash", "Delete bundle") : ""),
+      canDeleteBundle ? btn({ class: "ghost danger", onclick: () => deleteBundleFlow(vid, bundle, () => (location.hash = `#/v/${enc(vid)}`), !b.keys.length) }, "trash", "Delete bundle") : ""),
     list);
   if (q.get("add") === "1" && can("editor")) {
     history.replaceState(null, "", `#/v/${enc(vid)}/b/${enc(bundle)}`);
@@ -611,7 +626,7 @@ async function viewAudit() {
       ...rows.filter((r) => JSON.stringify(r).toLowerCase().includes(f)).map((r) => h("tr", {},
         h("td", { title: fmt(r.ts) }, ago(r.ts)), h("td", {}, r.actor), h("td", {}, h("span", { class: `pill ${color(r.action)}` }, r.action)),
         h("td", {}, h("span", { class: "pill " + (r.ok ? "ok" : "err") }, r.ok ? "ok" : "failed")),
-        h("td", {}, h("code", {}, [r.bundle, r.key || (r.detail?.group != null ? `${groupLabel(r.detail.group)} (group)` : "")].filter(Boolean).join(" / ") || r.detail?.target || "")),
+        h("td", {}, h("code", {}, [r.bundle, r.key || (r.detail?.group != null ? `${groupLabel(r.detail.group)} (group)` : "")].filter(Boolean).join(" / ") || r.detail?.target || (r.detail?.env ? `${r.detail.env} (environment)` : ""))),
         h("td", {}, r.from_version || r.to_version ? `${r.from_version || "?"} → ${r.to_version || "-"}` : ""),
         h("td", { class: "muted" }, r.detail?.why ? `why: ${r.detail.why}` : r.ok ? "" : r.detail?.reason || ""))));
     labelTables(tbody);

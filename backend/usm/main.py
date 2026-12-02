@@ -22,6 +22,7 @@ from usm import config
 from usm.db import DB, RANK, ROLES
 from usm.providers import ProviderError, make_provider
 from usm.providers.base import KEY_RE
+from usm.policy import delete_refusal
 
 S = config.load()
 db = DB(S.database_url)
@@ -188,12 +189,16 @@ def provider_call(fn, *a, **kw):
 
 
 VAULT_CFG = {v["id"]: v for v in S.vaults}
-PROD_ENV = re.compile(r"(^|[-_])prod(uction)?$", re.I)
 FERNET = Fernet(base64.urlsafe_b64encode(hashlib.sha256(S.backup_key.encode()).digest())) if S.backup_key else None
 
 
-def bundle_delete_allowed(vid: str) -> bool:
-    return bool(vid in VAULTS and VAULTS[vid][1].can_delete_bundles and VAULT_CFG[vid].get("allow_bundle_delete") and FERNET)
+def bundle_delete_mode(vid: str) -> str | None:
+    """'full' = any non-prod bundle (encrypted backup first), 'empty' = only bundles with 0 keys, None = off."""
+    if not (vid in VAULTS and VAULTS[vid][1].can_delete_bundles):
+        return None
+    if VAULT_CFG[vid].get("allow_bundle_delete") and FERNET:
+        return "full"
+    return "empty" if VAULT_CFG[vid].get("allow_empty_bundle_delete") else None
 
 
 def bundle_create_role(vid: str) -> str | None:
@@ -202,14 +207,11 @@ def bundle_create_role(vid: str) -> str | None:
     return role if role in ROLES and vid in VAULTS and VAULTS[vid][1].can_create_bundles else None
 
 
-def is_prod_bundle(bundle: str) -> bool:
-    return "--" in bundle and bool(PROD_ENV.search(bundle.split("--", 1)[0]))
-
-
 @app.get("/api/vaults")
 async def list_vaults(user: User = Depends(needs("viewer"))):
     ok = [{"id": vid, "label": label, "location": p.location(), "kind": p.kind, "can_destroy_versions": p.can_destroy_versions,
-           "can_delete_bundles": bundle_delete_allowed(vid), "create_role": bundle_create_role(vid)}
+           "can_delete_bundles": bundle_delete_mode(vid) == "full", "bundle_delete": bundle_delete_mode(vid),
+           "create_role": bundle_create_role(vid)}
           for vid, (label, p) in VAULTS.items()]
     return ok + [{"id": vid, "label": label, "location": err, "kind": "error"} for vid, (label, err) in VAULT_ERRORS.items()]
 
@@ -459,29 +461,71 @@ class DeleteBundle(BaseModel):
 
 @app.post("/api/vaults/{vid}/bundles/{bundle}/delete")
 async def delete_bundle(request: Request, vid: str, bundle: str, body: DeleteBundle, user: User = Depends(needs("admin"))):
-    """Delete a whole bundle. Policy: vault opted in, never a prod environment, typed name + reason, encrypted backup first."""
-    p = vault(vid)
-    if not bundle_delete_allowed(vid):
-        raise HTTPException(403, "deleting bundles is turned off for this vault")
-    if is_prod_bundle(bundle):
-        raise HTTPException(403, "bundles of a prod environment cannot be deleted here")
+    """Delete a whole bundle. Policy: vault opted in, never a prod environment, typed name + reason,
+    encrypted backup first ('full'), or only when it has no keys ('empty')."""
+    p, mode = vault(vid), bundle_delete_mode(vid)
+    if refused := delete_refusal(mode, bundle):
+        raise HTTPException(*refused)
     if body.confirm != bundle:
         raise HTTPException(400, "type the exact bundle name to confirm")
     reason = body.reason.strip()
     if len(reason) < 5:
         raise HTTPException(400, "give a short reason (min 5 characters) - it goes into the audit log")
     data, ver = provider_call(p.backup_copy, bundle)
-    backup_id = db.add_bundle_backup(vid, bundle, ver, len(data), FERNET.encrypt(json.dumps(data).encode()), user.email, reason[:500])
+    if refused := delete_refusal(mode, bundle, len(data)):
+        raise HTTPException(*refused)
+    backup_id = db.add_bundle_backup(vid, bundle, ver, len(data), FERNET.encrypt(json.dumps(data).encode()), user.email,
+                                     reason[:500]) if data else None          # an empty bundle has nothing to restore
     try:
         p.delete_bundle(bundle)
     except ProviderError as e:
-        db.set_backup_status(backup_id, "delete_failed")
+        if backup_id:
+            db.set_backup_status(backup_id, "delete_failed")
         db.audit(user.email, "delete_bundle", False, vid, bundle, None, ver, client_ip=ip(request), reason=str(e))
         raise HTTPException(409, str(e))
-    db.set_backup_status(backup_id, "deleted")
+    if backup_id:
+        db.set_backup_status(backup_id, "deleted")
     db.audit(user.email, "delete_bundle", True, vid, bundle, None, ver, client_ip=ip(request), why=reason[:200],
              keys=len(data), backup_id=backup_id)
     return {"ok": True, "backup_id": backup_id}
+
+
+ENV_RE = re.compile(r"^[A-Za-z0-9_]+(-[A-Za-z0-9_]+)*$")
+
+
+@app.post("/api/vaults/{vid}/envs/{env}/delete")
+async def delete_env(request: Request, vid: str, env: str, body: DeleteBundle, user: User = Depends(needs("admin"))):
+    """Delete every bundle of an environment (<env>--*), only when ALL of them have no keys."""
+    p, mode = vault(vid), bundle_delete_mode(vid)
+    if not ENV_RE.match(env):
+        raise HTTPException(400, "invalid environment name")
+    if refused := delete_refusal(mode, f"{env}--x"):
+        raise HTTPException(*refused)
+    if body.confirm != env:
+        raise HTTPException(400, "type the exact environment name to confirm")
+    reason = body.reason.strip()
+    if len(reason) < 5:
+        raise HTTPException(400, "give a short reason (min 5 characters) - it goes into the audit log")
+    bundles = [b.name for b in provider_call(p.list_bundles) if b.name.startswith(env + "--")]
+    if not bundles:
+        raise HTTPException(404, f"no bundles in environment {env}")
+    full = [(b, n) for b in bundles if (n := len(provider_call(p.list_keys, b)[0]))]
+    if full:
+        raise HTTPException(409, f"{len(full)} bundle{'s' if len(full) > 1 else ''} in {env} still "
+                                 f"{'have' if len(full) > 1 else 'has'} keys: "
+                                 + ", ".join(f"{b} ({n})" for b, n in full[:10])
+                                 + " - only an environment whose bundles are all empty can be deleted")
+    done = []
+    for b in bundles:
+        try:
+            p.delete_bundle(b)
+        except ProviderError as e:
+            db.audit(user.email, "delete_env", False, vid, None, client_ip=ip(request), env=env, deleted=done, failed=b, reason=str(e))
+            raise HTTPException(409, f"deleted {len(done)} of {len(bundles)} bundles, then {b} failed: {e}")
+        db.audit(user.email, "delete_bundle", True, vid, b, client_ip=ip(request), why=reason[:200], keys=0, env_delete=env)
+        done.append(b)
+    db.audit(user.email, "delete_env", True, vid, None, client_ip=ip(request), env=env, bundles=done, why=reason[:200])
+    return {"deleted": done}
 
 
 @app.get("/api/deleted-bundles")

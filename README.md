@@ -91,6 +91,8 @@ Off by default. To allow it for a vault, set `allow_bundle_delete: true` on that
 - the bundle's environment is not prod (`prod`, `production`, `*-prod`, `*_prod` are always refused),
 - they type the full bundle name and a reason.
 
+For a lighter setting, `allow_empty_bundle_delete: true` lets admins delete only bundles that have no keys (no backup is needed). With either setting, an admin can also delete a whole environment from the vault page, but only when every bundle in it is empty.
+
 Before the delete, the current version is stored encrypted in the database. Admins can restore it under **Settings → Deleted bundles**. Older versions are not kept. Every delete and restore is in the audit log.
 
 Run **one instance per trust boundary**, e.g. separate instances for non-prod and prod, each with credentials that can reach only its own vault.

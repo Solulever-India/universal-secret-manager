@@ -244,6 +244,29 @@ def test_create_bundle(admin, users):
     assert "tmp--created" not in [b["name"] for b in admin.get(f"{V}/bundles").json()]
 
 
+def test_delete_empty_bundle_and_env(admin, users):
+    editor, _ = users
+    for b in ("envx--a", "envx--b"):
+        assert editor.post(f"{V}/bundles", data={"bundle": b, "key": "K", "value": "v"}).status_code == 200
+    d = lambda c, **j: c.post(f"{V}/envs/envx/delete", json={"confirm": "envx", "reason": "cleanup env", **j})  # noqa: E731
+    assert d(editor).status_code == 403
+    r = d(admin)
+    assert r.status_code == 409 and "envx--a (1)" in r.json()["error"], r.text
+    for b in ("envx--a", "envx--b"):
+        assert admin.post(f"{V}/bundles/{b}/keys/K/delete", json={"confirm": "K"}).status_code == 200
+    assert d(admin, confirm="env").status_code == 400
+    assert d(admin, reason="x").status_code == 400
+    assert admin.post(f"{V}/envs/prod/delete", json={"confirm": "prod", "reason": "never allowed"}).status_code == 403
+    assert admin.post(f"{V}/envs/bad--env/delete", json={"confirm": "bad--env", "reason": "bad name"}).status_code == 400
+    before = len(admin.get("/api/deleted-bundles").json())
+    r = d(admin)
+    assert r.status_code == 200 and r.json() == {"deleted": ["envx--a", "envx--b"]}, r.text
+    assert not [b for b in admin.get(f"{V}/bundles").json() if b["name"].startswith("envx--")]
+    assert len(admin.get("/api/deleted-bundles").json()) == before                 # empty bundles: no backup rows
+    assert d(admin).status_code == 404
+    assert '"delete_env"' in admin.get("/api/audit?limit=20").text
+
+
 def test_version_delete_rules(admin, users):
     editor, viewer = users
     b = f"{V}/bundles/stg--api"
