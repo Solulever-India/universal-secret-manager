@@ -133,6 +133,46 @@ class VaultProvider(ABC):
         del data[key]
         return self._write(bundle, data)
 
+    # ---- key groups: keys named <group>__<name>; group "" = keys without a prefix ----------------------------
+    def reveal_group(self, bundle: str, group: str) -> tuple[dict, str]:
+        """Values of every key in one group. Callers must check permission and audit it."""
+        self.check_bundle(bundle)
+        data, ver = self._read(bundle)
+        keys = group_keys(data, group)
+        if not keys:
+            raise ProviderError(f"{bundle} has no keys in group {group_label(group)}")
+        return {k: data[k] for k in keys}, ver
+
+    def set_group(self, bundle: str, group: str, values: dict, *, expect_version: str | None) -> tuple[str, list[str], list[str]]:
+        """Add/update several keys of one group as ONE new version. Returns (version, added, changed)."""
+        self.check_bundle(bundle)
+        for k, v in values.items():
+            if not KEY_RE.match(k) or not in_group(k, group):
+                raise ProviderError(f"key '{k}' is not a valid key name in group {group_label(group)}")
+            if not isinstance(v, str) or v == "":
+                raise ProviderError(f"empty value for '{k}' - leave it out to keep the current value")
+        data, ver = self._read(bundle)
+        if expect_version and ver != expect_version:
+            raise ProviderError(f"bundle changed meanwhile (now version {ver}, you opened {expect_version}) - reload and retry")
+        added = sorted(k for k in values if k not in data)
+        changed = sorted(k for k in values if k in data and data[k] != values[k])
+        if not added and not changed:
+            raise ProviderError("nothing changed - every value is the same as the current one")
+        data.update({k: values[k] for k in added + changed})
+        return self._write(bundle, data), added, changed
+
+    def delete_group(self, bundle: str, group: str, *, expect_version: str | None) -> tuple[str, list[str]]:
+        self.check_bundle(bundle)
+        data, ver = self._read(bundle)
+        if expect_version and ver != expect_version:
+            raise ProviderError(f"bundle changed meanwhile (now version {ver}) - reload and retry")
+        keys = group_keys(data, group)
+        if not keys:
+            raise ProviderError(f"{bundle} has no keys in group {group_label(group)}")
+        for k in keys:
+            del data[k]
+        return self._write(bundle, data), keys
+
     def restore_version(self, bundle: str, version: str) -> str:
         """Make an old version current again (as a NEW version - history is never rewritten)."""
         self.check_bundle(bundle)
@@ -165,6 +205,23 @@ class VaultProvider(ABC):
         removed = sorted(set(old) - set(new))
         changed = sorted(k for k in set(new) & set(old) if new[k] != old[k])
         return added, removed, changed
+
+
+def key_group(key: str) -> str:
+    i = key.find("__")
+    return key[:i] if i > 0 else ""
+
+
+def in_group(key: str, group: str) -> bool:
+    return key_group(key) == group and (not group or len(key) > len(group) + 2)
+
+
+def group_keys(data: dict, group: str) -> list[str]:
+    return sorted(k for k in data if in_group(k, group))
+
+
+def group_label(group: str) -> str:
+    return f"'{group}'" if group else "(no prefix)"
 
 
 def _num(v: str) -> int:

@@ -169,6 +169,54 @@ def test_reveal_rules(admin, users):
     assert_no_values(audit, SEEDED)                                                       # value never audited
 
 
+def test_key_groups(admin, users):
+    editor, viewer = users
+    g = f"{V}/bundles/stg--api/group"
+    ver = lambda: admin.get(f"{V}/bundles/stg--api").json()["version"]           # noqa: E731
+    vals = {"grp__A": "grp-value-a-111", "grp__B": "grp-value-b-222"}
+    assert viewer.post(f"{g}/update", json={"group": "grp", "values": vals}).status_code == 403
+    r = editor.post(f"{g}/update", json={"group": "grp", "values": vals, "expect_version": ver()})
+    assert r.status_code == 200 and r.json()["added"] == ["grp__A", "grp__B"] and r.json()["changed"] == [], r.text
+    assert editor.post(f"{g}/update", json={"group": "grp", "values": {"other__X": "1"}}).status_code == 409
+    assert editor.post(f"{g}/update", json={"group": "grp", "values": {"grp__A": ""}}).status_code == 409
+    assert editor.post(f"{g}/update", json={"group": "grp", "values": {}}).status_code == 400
+    assert editor.post(f"{g}/update", json={"group": "a__b", "values": {"a__b__c": "1"}}).status_code == 400
+    assert editor.post(f"{g}/update", json={"group": "grp", "values": vals}).status_code == 409          # nothing changed
+    assert editor.post(f"{g}/update", json={"group": "grp", "values": {"grp__A": "n"}, "expect_version": "1"}).status_code == 409
+
+    assert editor.post(f"{g}/reveal", json={"group": "grp", "reason": "check group"}).status_code == 403
+    assert viewer.post(f"{g}/reveal", json={"group": "grp", "reason": "check group"}).status_code == 403
+    assert admin.post(f"{g}/reveal", json={"group": "grp", "reason": "x"}).status_code == 400
+    nocsrf = client("admin@example.com"); del nocsrf.headers["x-csrf-token"]
+    assert nocsrf.post(f"{g}/reveal", json={"group": "grp", "reason": "check group"}).status_code == 400
+    r = admin.post(f"{g}/reveal", json={"group": "grp", "reason": "check group"})
+    assert r.status_code == 200 and r.json()["values"] == vals and "no-store" in r.headers["cache-control"]
+    assert admin.post(f"{g}/reveal", json={"group": "nogroup", "reason": "check group"}).status_code == 409
+
+    r = editor.post(f"{g}/update", json={"group": "grp", "values": {"grp__A": "grp-value-a-new", "grp__C": "grp-value-c-333"}})
+    assert r.json()["changed"] == ["grp__A"] and r.json()["added"] == ["grp__C"], r.text
+    assert editor.post(f"{g}/update", json={"group": "", "values": {"PLAIN": "plain-value-444"}}).status_code == 200
+    assert editor.post(f"{g}/update", json={"group": "", "values": {"x__y": "1"}}).status_code == 409
+    r = admin.post(f"{g}/reveal", json={"group": "", "reason": "check no prefix"})
+    assert r.json()["values"] == {"PLAIN": "plain-value-444"}, r.text
+
+    assert editor.post(f"{g}/delete", json={"group": "grp", "confirm": "grp"}).status_code == 403
+    assert admin.post(f"{g}/delete", json={"group": "grp", "confirm": "gr"}).status_code == 400
+    r = admin.post(f"{g}/delete", json={"group": "grp", "confirm": "grp", "expect_version": ver()})
+    assert r.status_code == 200 and r.json()["removed"] == ["grp__A", "grp__B", "grp__C"], r.text
+    assert admin.post(f"{g}/delete", json={"group": "", "confirm": ""}).status_code == 400
+    assert admin.post(f"{g}/delete", json={"group": "", "confirm": "stg--api"}).json()["removed"] == ["PLAIN"]
+    assert admin.post(f"{g}/delete", json={"group": "grp", "confirm": "grp"}).status_code == 409
+    keys = admin.get(f"{V}/bundles/stg--api").json()["keys"]
+    assert keys == ["api-secret__DB_PASSWORD", "api-secret__TOKEN"], keys
+
+    audit = admin.get("/api/audit?limit=60").text
+    for act in ("reveal_group", "update_group", "delete_group"):
+        assert f'"{act}"' in audit, act
+    assert "check group" in audit and "grp__C" in audit
+    assert_no_values(audit, list(vals.values()) + ["grp-value-a-new", "grp-value-c-333", "plain-value-444"])
+
+
 def test_version_delete_rules(admin, users):
     editor, viewer = users
     b = f"{V}/bundles/stg--api"

@@ -286,6 +286,94 @@ async def delete_key(request: Request, vid: str, bundle: str, key: str, body: Co
     return {"version": new}
 
 
+# ---- key groups (keys named <group>__<name>; group "" = keys without a prefix) -------------------------------
+GROUP_RE = re.compile(r"^[A-Za-z0-9_.-]{0,200}$")
+
+
+def check_group(group: str) -> str:
+    if not GROUP_RE.match(group) or "__" in group or group.startswith("_"):
+        raise HTTPException(400, "invalid group name")
+    return group
+
+
+class GroupReveal(BaseModel):
+    group: str
+    reason: str
+
+
+class GroupUpdate(BaseModel):
+    group: str
+    values: dict[str, str]
+    expect_version: str = ""
+
+
+class GroupDelete(BaseModel):
+    group: str
+    confirm: str
+    expect_version: str = ""
+
+
+@app.post("/api/vaults/{vid}/bundles/{bundle}/group/reveal")
+async def reveal_group(request: Request, vid: str, bundle: str, body: GroupReveal, user: User = Depends(session_user)):
+    """Return every value of one group. Same rules as a single reveal; one audit entry listing the key names."""
+    if S.reveal_role == "none" or not user.can(S.reveal_role):
+        raise HTTPException(403, "viewing secret values is not allowed for your role")
+    if not hmac.compare_digest(request.session.get("csrf", ""), request.headers.get("x-csrf-token", "")):
+        raise HTTPException(400, "invalid CSRF token - reload the page")
+    group, reason = check_group(body.group), body.reason.strip()
+    if len(reason) < 5:
+        raise HTTPException(400, "give a short reason (min 5 characters) - it goes into the audit log")
+    try:
+        values, ver = vault(vid).reveal_group(bundle, group)
+    except ProviderError as e:
+        db.audit(user.email, "reveal_group", False, vid, bundle, client_ip=ip(request), group=group, reason=str(e))
+        raise HTTPException(409, str(e))
+    db.audit(user.email, "reveal_group", True, vid, bundle, None, ver, client_ip=ip(request), group=group,
+             keys=sorted(values), why=reason[:200])
+    return JSONResponse({"values": values, "version": ver, "seconds": S.reveal_seconds},
+                        headers={"Cache-Control": "no-store", "Pragma": "no-cache"})
+
+
+@app.post("/api/vaults/{vid}/bundles/{bundle}/group/update")
+async def update_group(request: Request, vid: str, bundle: str, body: GroupUpdate, user: User = Depends(needs("editor"))):
+    group = check_group(body.group)
+    if not body.values:
+        raise HTTPException(400, "nothing to save - fill at least one value")
+    if len(body.values) > 500:
+        raise HTTPException(400, "too many keys in one save (max 500)")
+    values = {}
+    for k, v in body.values.items():
+        v = v.replace("\r\n", "\n")
+        if len(v.encode()) > S.max_value_bytes:
+            raise HTTPException(413, f"value of {k} too large (max {S.max_value_bytes // 1024} KB)")
+        values[k] = v
+    try:
+        new, added, changed = vault(vid).set_group(bundle, group, values, expect_version=body.expect_version or None)
+    except ProviderError as e:
+        db.audit(user.email, "update_group", False, vid, bundle, None, body.expect_version, client_ip=ip(request),
+                 group=group, reason=str(e))
+        raise HTTPException(409, str(e))
+    db.audit(user.email, "update_group", True, vid, bundle, None, body.expect_version, new, client_ip=ip(request),
+             group=group, added=added, changed=changed)
+    return {"version": new, "added": added, "changed": changed}
+
+
+@app.post("/api/vaults/{vid}/bundles/{bundle}/group/delete")
+async def delete_group(request: Request, vid: str, bundle: str, body: GroupDelete, user: User = Depends(needs("admin"))):
+    group = check_group(body.group)
+    if body.confirm != (group or bundle):
+        raise HTTPException(400, "type the exact group name to confirm" if group else "type the bundle name to confirm")
+    try:
+        new, removed = vault(vid).delete_group(bundle, group, expect_version=body.expect_version or None)
+    except ProviderError as e:
+        db.audit(user.email, "delete_group", False, vid, bundle, None, body.expect_version, client_ip=ip(request),
+                 group=group, reason=str(e))
+        raise HTTPException(409, str(e))
+    db.audit(user.email, "delete_group", True, vid, bundle, None, body.expect_version, new, client_ip=ip(request),
+             group=group, removed=removed)
+    return {"version": new, "removed": removed}
+
+
 @app.get("/api/vaults/{vid}/bundles/{bundle}/versions")
 async def versions(vid: str, bundle: str, user: User = Depends(needs("viewer"))):
     return [{"id": v.id, "created": v.created, "state": v.state} for v in provider_call(vault(vid).versions, bundle)]

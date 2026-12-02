@@ -184,6 +184,8 @@ button.rail-item.on { background: color-mix(in srgb, var(--env) 12%, transparent
 .krow:hover { background: color-mix(in srgb, var(--primary-soft) 55%, transparent); }
 .krow .kname { flex: 1; min-width: 0; }
 .krow .dots { color: var(--muted); letter-spacing: 2px; opacity: .7; }
+.krow .acts { display: flex; gap: 4px; }
+.secret-head .menu { margin-left: 2px; }
 
 /* edit-icon action menu */
 .menu { position: relative; flex: none; }
@@ -241,6 +243,18 @@ button.sm .i { width: 14px; height: 14px; }
 /* dialog */
 dialog { border: 1px solid var(--line); border-radius: 18px; background: var(--card); color: var(--text); width: min(580px, 94vw); padding: 0; box-shadow: var(--shadow-lg); }
 dialog[open] { animation: pop .16s ease-out; }
+dialog.wide { width: min(860px, 96vw); }
+.gtools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+.gtools label.inline { margin: 0; display: inline-flex; align-items: center; gap: 6px; }
+.glist { margin-top: 12px; max-height: min(52vh, 520px); overflow: auto; border: 1px solid var(--line); border-radius: 12px; }
+.grow, .erow { display: grid; grid-template-columns: minmax(140px, 34%) 1fr; gap: 12px; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+.grow:last-child, .erow:last-child { border-bottom: 0; }
+.gkey { font-weight: 600; overflow-wrap: anywhere; display: flex; align-items: center; gap: 2px; min-width: 0; }
+.gval { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 140px; overflow: auto; color: var(--text); }
+textarea.gin { min-height: 36px; height: 36px; padding: 7px 10px; resize: vertical; }
+.erow .gname { flex: 1; min-width: 0; padding: 6px 8px; }
+.erow .pfx { color: var(--muted); font-weight: 500; }
+.erow.new { background: color-mix(in srgb, var(--primary-soft) 45%, transparent); }
 @keyframes pop { from { transform: translateY(8px) scale(.98); opacity: 0; } }
 dialog::backdrop { background: rgba(2, 6, 23, .55); backdrop-filter: blur(4px); }
 dialog form { padding: 24px; }
@@ -378,7 +392,9 @@ button.gbtn svg { width: 20px; height: 20px; }
   td { border: 0; padding: 3px 0; }
   td[data-label]:not(:empty)::before { content: attr(data-label); display: block; font-size: 11px; color: var(--muted); text-transform: uppercase; }
   .row-actions { text-align: left; padding-top: 6px; }
-  dialog { width: 100vw; max-width: 100vw; margin: auto 0 0; border-radius: 18px 18px 0 0; }
+  dialog, dialog.wide { width: 100vw; max-width: 100vw; margin: auto 0 0; border-radius: 18px 18px 0 0; }
+  .krow { flex-wrap: wrap; } .krow .acts { width: 100%; justify-content: flex-end; }
+  .grow, .erow { grid-template-columns: 1fr; gap: 4px; }
   .actions button { flex: 1; }
   #toasts { left: 12px; right: 12px; top: auto; bottom: 12px; max-width: none; }
   .login-card { padding: 30px 22px; }

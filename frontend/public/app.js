@@ -177,6 +177,7 @@ function wipeDialog() {
   const dlg = $("#dlg");
   dlg.dispatchEvent(new Event("cleanup"));
   $("#dlg-body").replaceChildren();
+  dlg.classList.remove("wide");
 }
 function closeModal() {
   wipeDialog();
@@ -361,6 +362,97 @@ function revealFlow(vid, bundle, key) {
     });
 }
 
+// ---- key groups: <group>__<name>; group "" = keys without a prefix -------------------------------------------
+const groupLabel = (g) => g || "(no prefix)";
+const shortName = (k, g) => (g ? k.slice(g.length + 2) : k);
+const mask = (v) => "•".repeat(Math.min(Math.max(v.length, 8), 24));
+const envLine = (k, v) => `${k}=${/^[A-Za-z0-9_.\/:@+-]*$/.test(v) ? v : JSON.stringify(v)}`;
+
+function revealGroupFlow(vid, bundle, group) {
+  const secs = ME.reveal_seconds || 30;
+  modal(`View all values in ${groupLabel(group)}`, [
+    { node: h("p", { class: "note" }, "Every value in this group is shown. The view is recorded in the audit log with your reason and the key names.") },
+    { name: "reason", label: "Why do you need to see them?", placeholder: "e.g. TICKET-123 comparing DB settings" }],
+    "Reveal all", async (v, body) => {
+      const r = await api("POST", `/api/vaults/${enc(vid)}/bundles/${enc(bundle)}/group/reveal`, { group, reason: v.reason.trim() });
+      let values = r.values, shown = false, left = r.seconds || secs;
+      const cells = Object.keys(values).map((k) => [k, h("code", { class: "gval" }, mask(values[k]))]);
+      const toggle = btn({ type: "button", class: "ghost sm", onclick: () => {
+        shown = !shown;
+        for (const [k, c] of cells) c.textContent = shown ? values[k] : mask(values[k]);
+        toggle.replaceChildren(icon(shown ? "eyeoff" : "eye"), shown ? "Hide all" : "Show all");
+      } }, "eye", "Show all");
+      const copy = (label, text) => btn({ type: "button", class: "secondary sm", onclick: async () => {
+        try { await navigator.clipboard.writeText(text()); toast(`Copied as ${label} - clear your clipboard when done.`); } catch { toast("Copy failed - use Show all and copy manually", true); }
+      } }, "copy", label);
+      const fill = h("div"), timer = h("span", { class: "muted" }, `hides in ${left}s`);
+      body.replaceChildren(
+        h("div", { class: "gtools" }, h("span", { class: "muted" }, `${cells.length} keys · version ${r.version} · masked by default`), h("span", { class: "spacer" }),
+          toggle, copy(".env", () => Object.entries(values).map(([k, x]) => envLine(shortName(k, group), x)).join("\n") + "\n"),
+          copy("JSON", () => JSON.stringify(values, null, 2))),
+        h("div", { class: "glist" }, cells.map(([k, c]) => h("div", { class: "grow" }, h("code", { class: "gkey", title: k }, shortName(k, group)), c))),
+        h("div", { class: "bar" }, fill), h("div", { class: "inline" }, timer));
+      $("#dlg").classList.add("wide");
+      $("#dlg-ok").hidden = true; $("#dlg-cancel").textContent = "Close";
+      requestAnimationFrame(() => fill.style.setProperty("width", "100%"));
+      const t = setInterval(() => {
+        left -= 1; timer.textContent = `hides in ${left}s`; fill.style.setProperty("width", `${(left / (r.seconds || secs)) * 100}%`);
+        if (left <= 0) closeModal();
+      }, 1000);
+      $("#dlg").addEventListener("cleanup", () => { clearInterval(t); values = {}; }, { once: true });
+    });
+}
+
+function editGroupFlow(vid, bundle, group, b) {
+  const keys = b.keys.filter((k) => { const i = k.indexOf("__"); return (i > 0 ? k.slice(0, i) : "") === group; });
+  const show = h("input", { type: "checkbox" });
+  const field = (ph) => h("textarea", { class: "gin masked", rows: "1", autocomplete: "off", spellcheck: "false", placeholder: ph });
+  const rows = keys.map((k) => ({ key: () => k, val: field("unchanged") }));
+  for (const r of rows) r.node = h("div", { class: "erow" }, h("code", { class: "gkey", title: r.key() }, shortName(r.key(), group)), r.val);
+  const list = h("div", { class: "glist edit" }, rows.map((r) => r.node));
+  const addRow = () => {
+    const name = h("input", { class: "gname", placeholder: "NEW_KEY", autocomplete: "off", spellcheck: "false" });
+    const r = { key: () => (group ? `${group}__${name.value.trim()}` : name.value.trim()), val: field("value"), isNew: true, name };
+    if (show.checked) r.val.classList.remove("masked");
+    r.node = h("div", { class: "erow new" }, h("span", { class: "gkey" }, group ? h("code", { class: "pfx" }, `${group}__`) : "", name), r.val);
+    rows.push(r); list.append(r.node); name.focus();
+  };
+  show.addEventListener("change", () => list.querySelectorAll("textarea").forEach((t) => t.classList.toggle("masked", !show.checked)));
+  modal(`Edit values in ${groupLabel(group)}`, [
+    { node: h("p", { class: "muted" }, `Fill only the values you want to change; empty fields keep their current value. Everything is saved as ONE new version of ${bundle}.`) },
+    { node: h("div", { class: "gtools" }, h("label", { class: "inline" }, show, " show while typing"), h("span", { class: "spacer" }),
+      btn({ type: "button", class: "secondary sm", onclick: addRow }, "plus", "Add key to group")) },
+    { node: list }],
+    "Save as new version", async () => {
+      const values = {};
+      for (const r of rows) {
+        const k = r.key(), v = r.val.value;
+        if (r.isNew && !r.name.value.trim()) { if (v) throw new Error("a new key needs a name"); continue; }
+        if (r.isNew && !v) throw new Error(`enter a value for ${k}`);
+        if (!v) continue;
+        if (values[k] !== undefined || (r.isNew && b.keys.includes(k))) throw new Error(`${k} already exists - change it in its own row`);
+        values[k] = v;
+      }
+      if (!Object.keys(values).length) throw new Error("nothing to save - fill at least one value");
+      const x = await api("POST", `/api/vaults/${enc(vid)}/bundles/${enc(bundle)}/group/update`, { group, values, expect_version: b.version });
+      closeModal();
+      toast(`Saved: ${x.changed.length} changed, ${x.added.length} added → version ${x.version}`); route();
+    });
+  $("#dlg").classList.add("wide");
+  $("#dlg").addEventListener("cleanup", () => rows.forEach((r) => (r.val.value = "")), { once: true });
+}
+
+function deleteGroupFlow(vid, bundle, group, n, b) {
+  modal(`Delete group ${groupLabel(group)}?`, [
+    { node: h("p", { class: "alert" }, icon("alert"), h("span", {}, `All ${n} key${n > 1 ? "s" : ""} of this group are removed from ${bundle}. Workloads that read them fail on the next sync.`)) },
+    { node: h("p", { class: "muted" }, "Saved as a new version: the previous version stays in Versions and can be restored.") },
+    { name: "confirm", label: group ? "Type the group name to confirm" : "Type the bundle name to confirm", placeholder: group || bundle }],
+    "Delete group", async (v) => {
+      const x = await api("POST", `/api/vaults/${enc(vid)}/bundles/${enc(bundle)}/group/delete`, { group, confirm: v.confirm.trim(), expect_version: b.version });
+      closeModal(); toast(`Deleted ${x.removed.length} keys of ${groupLabel(group)} → version ${x.version}`); route();
+    }, { danger: true });
+}
+
 async function viewBundle(vid, bundle, q) {
   const [b, vaults] = await Promise.all([api("GET", `/api/vaults/${enc(vid)}/bundles/${enc(bundle)}`), api("GET", "/api/vaults")]);
   const base = `/api/vaults/${enc(vid)}/bundles/${enc(bundle)}`;
@@ -395,17 +487,21 @@ async function viewBundle(vid, bundle, q) {
   const render = () => {
     const f = filter.value.toLowerCase(), groups = {};
     for (const k of b.keys.filter((k) => k.toLowerCase().includes(f))) {
-      const [sec, name] = k.includes("__") ? [k.slice(0, k.indexOf("__")), k.slice(k.indexOf("__") + 2)] : ["(no prefix)", k];
+      const i = k.indexOf("__"), [sec, name] = i > 0 ? [k.slice(0, i), k.slice(i + 2)] : ["", k];
       (groups[sec] ||= []).push([k, name]);
     }
     list.replaceChildren(...Object.entries(groups).map(([sec, ks]) => h("div", { class: "card secret" },
-      h("div", { class: "secret-head" }, icon("key"), h("code", {}, sec), h("span", { class: "pill count" }, `${ks.length} key${ks.length > 1 ? "s" : ""}`)),
+      h("div", { class: "secret-head" }, icon("key"), h("code", {}, groupLabel(sec)), h("span", { class: "pill count" }, `${ks.length} key${ks.length > 1 ? "s" : ""}`),
+        menu(`Actions for group ${groupLabel(sec)}`, [
+          ME.can_reveal && { label: "View values", icon: "eye", onclick: () => revealGroupFlow(vid, bundle, sec) },
+          can("editor") && { label: "Edit values", icon: "edit", onclick: () => editGroupFlow(vid, bundle, sec, b) },
+          can("admin") && { label: "Delete group", icon: "trash", danger: true, onclick: () => deleteGroupFlow(vid, bundle, sec, ks.length, b) }])),
       ks.map(([full, name]) => h("div", { class: "krow" },
         h("div", { class: "kname" }, h("code", { title: full }, name)), h("span", { class: "dots" }, "••••••••"),
-        menu(`Actions for ${full}`, [
-          ME.can_reveal && { label: "View value", icon: "eye", onclick: () => revealFlow(vid, bundle, full) },
-          can("editor") && { label: "Update value", icon: "edit", onclick: () => setValue(full, "update") },
-          can("admin") && { label: "Delete key", icon: "trash", danger: true, onclick: () => del(full) }]))))));
+        h("div", { class: "acts" },
+          ME.can_reveal ? btn({ class: "ghost sm", onclick: () => revealFlow(vid, bundle, full) }, "eye", "View") : "",
+          can("editor") ? btn({ class: "ghost sm", onclick: () => setValue(full, "update") }, "edit", "Update") : "",
+          can("admin") ? btn({ class: "ghost danger sm", onclick: () => del(full) }, "trash", "Delete") : ""))))));
     if (!list.children.length) list.append(empty(b.keys.length ? "search" : "inbox", b.keys.length ? "No keys match." : "This bundle has no keys yet."));
   };
   filter.addEventListener("input", render); render();
@@ -479,7 +575,7 @@ async function viewAudit() {
       ...rows.filter((r) => JSON.stringify(r).toLowerCase().includes(f)).map((r) => h("tr", {},
         h("td", { title: fmt(r.ts) }, ago(r.ts)), h("td", {}, r.actor), h("td", {}, h("span", { class: `pill ${color(r.action)}` }, r.action)),
         h("td", {}, h("span", { class: "pill " + (r.ok ? "ok" : "err") }, r.ok ? "ok" : "failed")),
-        h("td", {}, h("code", {}, [r.bundle, r.key].filter(Boolean).join(" / ") || r.detail?.target || "")),
+        h("td", {}, h("code", {}, [r.bundle, r.key || (r.detail?.group != null ? `${groupLabel(r.detail.group)} (group)` : "")].filter(Boolean).join(" / ") || r.detail?.target || "")),
         h("td", {}, r.from_version || r.to_version ? `${r.from_version || "?"} → ${r.to_version || "-"}` : ""),
         h("td", { class: "muted" }, r.detail?.why ? `why: ${r.detail.why}` : r.ok ? "" : r.detail?.reason || ""))));
     labelTables(tbody);

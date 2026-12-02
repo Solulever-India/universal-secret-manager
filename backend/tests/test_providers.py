@@ -62,6 +62,28 @@ def test_destroy_old_version_only(v):
     assert v.list_keys("stg--api") == (["app__A", "app__B"], "2")                   # current untouched
 
 
+def test_key_groups(v):
+    from usm.providers.base import key_group
+    assert [key_group(k) for k in ("app__A", "A", "__x", "a__b__c")] == ["app", "", "", "a"]
+    new, added, changed = v.set_group("stg--api", "app", {"app__A": "9", "app__C": "3"}, expect_version="1")
+    assert (new, added, changed) == ("2", ["app__C"], ["app__A"])
+    assert v.reveal_group("stg--api", "app") == ({"app__A": "9", "app__B": "2", "app__C": "3"}, "2")
+    with pytest.raises(ProviderError, match="not a valid key name"):
+        v.set_group("stg--api", "app", {"apple__A": "1"}, expect_version=None)
+    with pytest.raises(ProviderError, match="not a valid key name"):
+        v.set_group("stg--api", "app", {"app__": "1"}, expect_version=None)
+    with pytest.raises(ProviderError, match="changed meanwhile"):
+        v.set_group("stg--api", "app", {"app__A": "1"}, expect_version="1")
+    with pytest.raises(ProviderError, match="nothing changed"):
+        v.set_group("stg--api", "app", {"app__A": "9"}, expect_version=None)
+    with pytest.raises(ProviderError, match="no keys in group"):
+        v.reveal_group("stg--api", "")
+    assert v.delete_group("stg--api", "app", expect_version="2") == ("3", ["app__A", "app__B", "app__C"])
+    assert v.list_keys("stg--api") == ([], "3")
+    v.restore_version("stg--api", "2")
+    assert v.list_keys("stg--api")[0] == ["app__A", "app__B", "app__C"]
+
+
 def test_bundle_delete_and_recreate(v):
     data, ver = v.backup_copy("stg--api")
     assert (data, ver) == ({"app__A": "1", "app__B": "2"}, "1")

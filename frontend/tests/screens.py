@@ -66,7 +66,7 @@ with sync_playwright() as p:
         page.wait_for_selector("text=DB_PASSWORD")
         page.screenshot(path=f"{OUT}/{name}-3-keys.png", full_page=True)
         assert "seed-value" not in page.content(), "secret value visible in the page"
-        pick(page, ".krow .icon-btn >> nth=0", "View value"); page.wait_for_selector("dialog[open]")
+        page.click(".krow button:has-text('View') >> nth=0"); page.wait_for_selector("dialog[open]")
         page.fill("input[name=reason]", "UI smoke test"); page.click("#dlg-ok"); page.wait_for_selector("text=masked by default")
         page.screenshot(path=f"{OUT}/{name}-3b-reveal-masked.png")
         assert "seed-value" not in page.inner_text("dialog"), "revealed value not masked by default"
@@ -74,9 +74,37 @@ with sync_playwright() as p:
         assert "seed-value" in page.inner_text("dialog"), "Show did not unmask"
         page.click("#dlg-cancel")
         assert "seed-value" not in page.content(), "value left in the page after closing"
-        pick(page, ".krow .icon-btn >> nth=0", "Update value"); page.wait_for_selector("dialog[open]")
+        page.click(".krow button:has-text('Update') >> nth=0"); page.wait_for_selector("dialog[open]")
         page.screenshot(path=f"{OUT}/{name}-4-update-dialog.png")
         page.click("#dlg-cancel")
+
+        # key group (api-secret): view all, bulk edit, and delete of a scratch group
+        head = ".secret:has(.secret-head code:text-is('api-secret')) .secret-head .icon-btn"
+        items = menu_items(page, head)
+        assert items == ["View values", "Edit values", "Delete group"], f"admin group menu: {items}"
+        page.screenshot(path=f"{OUT}/{name}-4b-group-menu.png")
+        page.keyboard.press("Escape")
+        pick(page, head, "View values"); page.fill("input[name=reason]", "UI group view"); page.click("#dlg-ok")
+        page.wait_for_selector("text=masked by default")
+        assert "seed-value" not in page.inner_text("dialog") and page.locator("dialog .grow").count() >= 2
+        page.click("dialog button:has-text('Show all')")
+        shown = page.locator("dialog .gval").all_inner_texts()
+        assert shown and not any("•" in t for t in shown), f"Show all did not unmask: {len(shown)} values"
+        page.screenshot(path=f"{OUT}/{name}-4c-group-view.png")
+        page.click("#dlg-cancel")
+        assert "seed-value" not in page.content(), "group values left in the page after closing"
+        pick(page, head, "Edit values"); page.wait_for_selector("dialog.wide[open] .erow")
+        page.fill("dialog .erow:has-text('TOKEN') textarea", f"ui-{name}-changed")
+        page.click("dialog button:has-text('Add key to group')")
+        page.fill("dialog .erow.new input.gname", f"EXTRA_{name.upper()}"); page.fill("dialog .erow.new textarea", "extra-value")
+        page.screenshot(path=f"{OUT}/{name}-4d-group-edit.png")
+        page.click("#dlg-ok"); page.wait_for_selector("text=Saved: 1 changed, 1 added")
+        page.wait_for_selector(f"text=EXTRA_{name.upper()}")
+        page.click("button:has-text('Add key')"); page.fill("input[name=key]", "scratch__A"); page.fill("textarea[name=value]", "scratch-value")
+        page.click("#dlg-ok"); page.wait_for_selector(".secret-head code:text-is('scratch')")
+        pick(page, ".secret:has(.secret-head code:text-is('scratch')) .secret-head .icon-btn", "Delete group")
+        page.fill("input[name=confirm]", "scratch"); page.click("#dlg-ok"); page.wait_for_selector("text=Deleted 1 keys of scratch")
+        assert page.locator(".secret-head code:text-is('scratch')").count() == 0, "group still shown after delete"
         page.click("text=Versions"); page.wait_for_selector("text=current")
         page.screenshot(path=f"{OUT}/{name}-5-versions.png", full_page=True)
         page.goto(f"{URL}/#/users"); page.wait_for_selector("table >> text=admin@example.com")
@@ -121,8 +149,8 @@ with sync_playwright() as p:
         page.close()
 
     # role checks in the browser: viewer = names only, editor = add/update only (users created by the API tests)
-    expect = {"viewer@example.com": {"bundle": ["Open", "Versions"], "key": [], "add": False},
-              "editor@example.com": {"bundle": ["Open", "Add key", "Versions"], "key": ["Update value"], "add": True}}
+    expect = {"viewer@example.com": {"bundle": ["Open", "Versions"], "group": [], "View": 0, "Update": 0, "Delete": 0, "Add key": 0},
+              "editor@example.com": {"bundle": ["Open", "Add key", "Versions"], "group": ["Edit values"], "View": 0, "Update": 1, "Delete": 0, "Add key": 1}}
     for email, want in expect.items():
         page = browser.new_page(viewport={"width": 1366, "height": 850})
         page.goto(f"{URL}/#/login"); page.wait_for_selector("text=DEV LOGIN")
@@ -131,8 +159,10 @@ with sync_playwright() as p:
         got = {"bundle": menu_items(page, ".brow:has-text('stg--api') .icon-btn")}
         page.keyboard.press("Escape")
         page.click("text=stg--api"); page.wait_for_selector("text=DB_PASSWORD")
-        got["key"] = menu_items(page, ".krow .icon-btn >> nth=0") if page.locator(".krow .icon-btn").count() else []
-        got["add"] = page.locator("button:has-text('Add key')").count() > 0
+        got["group"] = menu_items(page, ".secret-head .icon-btn >> nth=0") if page.locator(".secret-head .icon-btn").count() else []
+        page.keyboard.press("Escape")
+        for b in ("View", "Update", "Delete", "Add key"):
+            got[b] = int(page.locator(f".krow button:has-text('{b}'), .toolbar button:has-text('{b}')").count() > 0)
         assert page.locator("button:has-text('Delete bundle')").count() == 0, f"{email}: Delete bundle shown"
         assert got == want, f"{email}: got {got}, expected {want}"
         assert page.locator("nav a:has-text('Users')").is_hidden() and page.locator("nav a:has-text('Audit')").is_hidden()
