@@ -27,8 +27,43 @@ async function api(method, path, body) {
   return data;
 }
 
+const ICONS = {
+  lock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+  vault: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+  list: '<path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1"/><circle cx="4.5" cy="12" r="1"/><circle cx="4.5" cy="18" r="1"/>',
+  users: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 14.5a6.5 6.5 0 0 1 3.5 5.5"/>',
+  logout: '<path d="M9 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h3"/><path d="M16 17l5-5-5-5M21 12H9"/>',
+  box: '<path d="M21 8l-9-5-9 5 9 5 9-5z"/><path d="M3 8v8l9 5 9-5V8"/><path d="M12 13v8"/>',
+  key: '<circle cx="7.5" cy="15.5" r="4.5"/><path d="M10.7 12.3L20 3M16 7l3 3M14 9l2 2"/>',
+  eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+  eyeoff: '<path d="M3 3l18 18"/><path d="M10.6 5.1A10 10 0 0 1 12 5c6.5 0 10 7 10 7a17 17 0 0 1-3.2 4.2M6.6 6.6C3.9 8.4 2 12 2 12s3.5 7 10 7a9.7 9.7 0 0 0 5.4-1.6"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/>',
+  edit: '<path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="M14 6l4 4"/>',
+  trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  history: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 3"/>',
+  restore: '<path d="M9 14L4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-4"/>',
+  copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h8"/>',
+  shield: '<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6l8-3z"/><path d="M9 12l2 2 4-4"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>',
+  inbox: '<path d="M3 13h5l1.5 3h5l1.5-3h5"/><path d="M5.5 5h13L21 13v6H3v-6z"/>',
+  chevron: '<path d="M9 6l6 6-6 6"/>',
+  check: '<circle cx="12" cy="12" r="9"/><path d="M8 12l3 3 5-6"/>',
+  alert: '<path d="M12 3l10 18H2z"/><path d="M12 10v5M12 18h.01"/>',
+};
+function icon(name) {
+  const s = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  s.setAttribute("viewBox", "0 0 24 24"); s.setAttribute("class", "i"); s.setAttribute("aria-hidden", "true");
+  s.innerHTML = ICONS[name] || "";
+  return s;
+}
+const GOOGLE_G = '<svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z"/><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.4-.4-3.5z"/></svg>';
+const initials = (e) => (e || "?").split("@")[0].split(/[._-]/).map((p) => p[0] || "").join("").slice(0, 2).toUpperCase();
+const envKind = (banner) => (/non[-_ ]?pro?d/i.test(banner || "") ? "nonprod" : /\bprod/i.test(banner || "") ? "prod" : "nonprod");
+const pageHead = (iconName, ...title) => h("div", { class: "page-head" }, iconName ? h("span", { class: "hicon" }, icon(iconName)) : "", h("h2", {}, ...title));
+const btn = (attrs, iconName, label) => h("button", attrs, iconName ? icon(iconName) : "", label);
+
 function toast(msg, isErr = false) {
-  const t = h("div", { class: "toast" + (isErr ? " err" : "") }, h("span", {}, isErr ? "⚠️" : "✅"), h("span", {}, msg));
+  const t = h("div", { class: "toast" + (isErr ? " err" : "") }, icon(isErr ? "alert" : "check"), h("span", {}, msg));
   $("#toasts").append(t);
   setTimeout(() => t.remove(), isErr ? 9000 : 5000);
 }
@@ -51,7 +86,7 @@ function envClass(env) {
 const envBadge = (env) => h("span", { class: `env ${envClass(env)}` }, env);
 const crumbs = (...parts) => h("div", { class: "crumbs" },
   parts.flatMap((p, i) => [i ? h("span", { class: "sep" }, "›") : "", p.href ? h("a", { href: p.href }, p.label) : h("span", {}, p.label)]));
-const empty = (icon, text) => h("div", { class: "empty" }, h("div", { class: "big" }, icon), h("p", {}, text));
+const empty = (iconName, text) => h("div", { class: "empty" }, h("div", { class: "big" }, icon(iconName)), h("p", {}, text));
 const searchBox = (ph, value = "") => h("input", { class: "search", type: "search", placeholder: `${ph}  ( / )`, value, autocomplete: "off" });
 
 // Modal: fields = [{name, label, type, ...} | {node}], onOk(values) -> Promise. Errors stay inside the dialog.
@@ -95,28 +130,39 @@ function closeModal() {
 async function viewLogin(q) {
   document.body.classList.add("login-page");
   const msg = { denied: "This account is not allowed. Ask an admin to add you.", oauth: "Google sign-in failed. Try again." }[q.get("e")];
-  const box = h("div", { class: "login card" }, h("div", { class: "logo" }, "🔐"), h("h2", {}, "Secret Manager"),
-    h("p", {}, h("span", { class: "banner" }, ME.banner || "")), msg ? h("p", { class: "err" }, msg) : "");
+  const feat = (i, title, text) => h("li", {}, h("span", { class: "fi" }, icon(i)), h("div", {}, h("b", {}, title), h("span", {}, text)));
+  const side = h("aside", { class: "login-side" },
+    h("div", { class: "brand-lg" }, h("span", { class: "mark" }, icon("lock")), "Secret Manager"),
+    h("h1", {}, "Every secret in one place. ", h("span", { class: "grad" }, "Every access on record.")),
+    h("ul", { class: "features" },
+      feat("eyeoff", "Hidden by default", "Values stay masked. A reveal needs the right role and a reason, and closes itself."),
+      feat("history", "Versioned", "Each change is a new vault version you can compare and restore."),
+      feat("shield", "Audited", "Every view and every change is written to the audit log.")));
+  const card = h("div", { class: "login-card" }, h("span", { class: "mark lg" }, icon("lock")), h("h2", {}, "Sign in"),
+    ME.banner ? h("span", { class: `banner ${envKind(ME.banner)}` }, ME.banner) : "",
+    msg ? h("p", { class: "alert" }, icon("alert"), h("span", {}, msg)) : "");
   if (ME.dev_login) {
     const email = h("input", { type: "email", placeholder: "you@example.com", class: "full" });
-    box.append(h("p", { class: "note" }, "DEV LOGIN - test vaults only"), email,
-      h("button", { onclick: async () => {
+    card.append(h("p", { class: "note" }, "DEV LOGIN - test vaults only"), email,
+      h("button", { class: "full", onclick: async () => {
         const f = new FormData(); f.append("email", email.value);
         try { await api("POST", "/auth/dev", f); await boot(); } catch (x) { toast(x.message, true); }
       } }, "Sign in (dev)"));
   } else {
-    box.append(h("p", { class: "muted" }, "Sign in with your company Google account."),
-      h("button", { class: "gbtn", onclick: () => (location.href = "/auth/login") }, "Sign in with Google"));
+    const g = h("button", { class: "gbtn", onclick: () => (location.href = "/auth/login") });
+    g.innerHTML = GOOGLE_G; g.append("Sign in with Google");
+    card.append(h("p", { class: "muted" }, "Use your company Google account."), g);
   }
-  return box;
+  card.append(h("p", { class: "fine" }, "Access is granted by an admin."));
+  return h("div", { class: "login-wrap" }, side, h("section", { class: "login-main" }, card));
 }
 
 async function viewVaults() {
   const vaults = await api("GET", "/api/vaults");
   if (vaults.length === 1 && vaults[0].kind !== "error") { location.replace(`#/v/${enc(vaults[0].id)}`); return h("div"); }
-  return h("div", {}, h("div", { class: "page-head" }, h("h2", {}, "🗂️ Vaults")),
+  return h("div", {}, pageHead("vault", "Vaults"),
     h("div", { class: "grid" }, vaults.map((v) => h("a", { class: "tile", href: `#/v/${enc(v.id)}` },
-      h("span", { class: "name" }, v.label), h("span", { class: v.kind === "error" ? "sub err" : "sub" }, v.location)))));
+      h("span", { class: "name" }, icon("vault"), v.label), h("span", { class: v.kind === "error" ? "sub err" : "sub" }, v.location)))));
 }
 
 async function viewBundles(vid, q) {
@@ -124,49 +170,110 @@ async function viewBundles(vid, q) {
   const v = vaults.find((x) => x.id === vid);
   const envs = {};
   for (const b of bundles) (envs[envOf(b.name)] ||= []).push(b);
-  let active = q.get("env") || "";
-  const filter = searchBox("Filter bundles…", q.get("q") || "");
-  const chips = h("div", { class: "chips" });
-  const list = h("div");
-  const render = () => {
-    chips.replaceChildren(
-      h("button", { class: "chip" + (active ? "" : " on"), onclick: () => { active = ""; render(); } }, "All", h("span", { class: "n" }, String(bundles.length))),
-      ...Object.keys(envs).sort().map((e) => h("button", { class: `chip env-chip ${envClass(e)}` + (active === e ? " on" : ""),
-        onclick: () => { active = active === e ? "" : e; render(); } }, e, h("span", { class: "n" }, String(envs[e].length)))));
-    const f = filter.value.toLowerCase();
-    const shown = Object.entries(envs).sort().filter(([e]) => !active || e === active)
-      .map(([e, bs]) => [e, bs.filter((b) => b.name.toLowerCase().includes(f))]).filter(([, bs]) => bs.length);
-    list.replaceChildren(...shown.map(([e, bs]) => h("div", {}, h("h3", {}, envBadge(e)),
-      h("div", { class: "grid" }, bs.map((b) => h("a", { class: `tile ${envClass(e)}`, href: `#/v/${enc(vid)}/b/${enc(b.name)}` },
-        h("span", { class: "name" }, "📦 ", groupOf(b.name)), h("code", { class: "sub" }, b.name)))))));
-    if (!shown.length) list.append(empty("🔎", "No bundles match."));
+  for (const e in envs) envs[e].sort((a, b) => a.name.localeCompare(b.name));
+  const envNames = Object.keys(envs).sort();
+  const storeKey = `usm:env:${vid}`;
+  let active = q.get("env");
+  if (active == null) { try { active = localStorage.getItem(storeKey) || ""; } catch { active = ""; } }
+  if (active && !envs[active]) active = "";
+  let sel = 0, rows = [];
+
+  const search = h("input", { class: "search", type: "search", value: q.get("q") || "", autocomplete: "off", spellcheck: "false",
+    placeholder: `Search ${bundles.length} bundles in ${envNames.length} environments`, "aria-label": "Search bundles" });
+  const bar = h("div", { class: "searchbar" }, search,
+    h("span", { class: "keys k-idle" }, h("kbd", {}, "/")),
+    h("span", { class: "keys k-nav" }, h("kbd", {}, "↑"), h("kbd", {}, "↓"), h("kbd", {}, "Enter")));
+  const rail = h("nav", { class: "env-rail", "aria-label": "Environments" });
+  const head = h("div", { class: "list-head" });
+  const list = h("div", { class: "blist" });
+
+  const terms = () => search.value.toLowerCase().split(/\s+/).filter(Boolean);
+  const hits = (e, t) => envs[e].filter((b) => t.every((x) => b.name.toLowerCase().includes(x)));
+  const choose = (e) => {
+    active = e; sel = 0;
+    try { localStorage.setItem(storeKey, e); } catch { /* storage blocked: selection just isn't remembered */ }
+    history.replaceState(null, "", `#/v/${enc(vid)}` + (e ? `?env=${enc(e)}` : ""));
+    render();
   };
-  filter.addEventListener("input", render); render();
+  const railItem = (e, label, n) => h("button", { type: "button", "aria-current": active === e ? "true" : false,
+    class: `rail-item ${e ? envClass(e) : "all"}` + (active === e ? " on" : "") + (n ? "" : " zero"), onclick: () => choose(e) },
+    h("span", { class: "dot" }), h("span", { class: "lbl" }, label), h("span", { class: "n" }, String(n)));
+  const row = (e, b) => {
+    const g = groupOf(b.name), parts = g.split("-");
+    const cut = parts.findIndex((_, i) => i > 0 && envs[e].some((x) => groupOf(x.name) === parts.slice(0, i).join("-")));
+    const base = cut > 0 ? parts.slice(0, cut).join("-") : g;
+    const tags = base === g ? [] : g.slice(base.length + 1).split("-");
+    return h("a", { class: `brow ${envClass(e)}`, href: `#/v/${enc(vid)}/b/${enc(b.name)}` },
+      h("span", { class: "bicon" }, icon(/(^|-)certs?$/.test(g) ? "shield" : "box")),
+      h("span", { class: "bmain" }, h("span", { class: "bname" }, base, ...tags.map((t) => h("span", { class: "tag" }, t))),
+        h("code", { class: "bfull" }, b.name)),
+      h("span", { class: "chev" }, icon("chevron")));
+  };
+  const highlight = () => rows.forEach((r, i) => r.classList.toggle("sel", i === sel && document.activeElement === search));
+
+  const render = () => {
+    const t = terms();
+    const total = envNames.reduce((n, e) => n + hits(e, t).length, 0);
+    rail.replaceChildren(h("div", { class: "rail-title" }, "Environments"), railItem("", "All environments", total),
+      ...envNames.map((e) => railItem(e, e, hits(e, t).length)));
+    const groups = (active ? [active] : envNames).map((e) => [e, hits(e, t)]).filter(([, bs]) => bs.length);
+    rows = [];
+    list.replaceChildren(...groups.map(([e, bs]) => h("section", { class: "bgroup" },
+      active ? "" : h("h3", {}, envBadge(e), h("span", { class: "gcount" }, String(bs.length))),
+      h("div", { class: "brows" }, bs.map((b) => { const r = row(e, b); rows.push(r); return r; })))));
+    if (!groups.length) {
+      const box = empty("search", t.length ? `No bundles match "${search.value.trim()}"${active ? ` in ${active}` : ""}.` : "No bundles here.");
+      if (active && total) box.append(h("button", { type: "button", class: "secondary", onclick: () => choose("") }, `Show ${total} match${total > 1 ? "es" : ""} in all environments`));
+      list.append(box);
+    }
+    head.replaceChildren(active ? envBadge(active) : h("b", {}, "All environments"),
+      h("span", { class: "muted" }, `${rows.length} bundle${rows.length === 1 ? "" : "s"}${t.length ? " match" : ""}`));
+    sel = Math.max(0, Math.min(sel, rows.length - 1));
+    highlight();
+  };
+
+  search.addEventListener("input", () => { sel = 0; render(); });
+  search.addEventListener("focus", highlight);
+  search.addEventListener("blur", () => setTimeout(highlight, 0));
+  search.addEventListener("keydown", (ev) => {
+    if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+      ev.preventDefault();
+      sel = Math.max(0, Math.min(rows.length - 1, sel + (ev.key === "ArrowDown" ? 1 : -1)));
+      highlight(); rows[sel]?.scrollIntoView({ block: "nearest" });
+    } else if (ev.key === "Enter" && rows[sel]) {
+      ev.preventDefault(); location.hash = rows[sel].getAttribute("href");
+    } else if (ev.key === "Escape" && search.value) {
+      search.value = ""; render();
+    }
+  });
+  render();
+
   return h("div", {},
     crumbs({ label: "Vaults", href: "#/" }, { label: v?.label || vid }),
-    h("div", { class: "page-head" }, h("h2", {}, "🗂️ ", v?.label || vid)),
-    h("p", { class: "muted" }, v?.location || ""),
-    h("div", { class: "stats" }, h("div", { class: "stat" }, h("b", {}, String(bundles.length)), h("span", {}, "bundles")),
-      h("div", { class: "stat" }, h("b", {}, String(Object.keys(envs).length)), h("span", {}, "environments")),
-      h("div", { class: "stat" }, h("b", {}, ME.role), h("span", {}, "your role"))),
-    h("div", { class: "toolbar" }, filter), chips, list);
+    pageHead("vault", v?.label || vid),
+    h("div", { class: "meta" }, v?.location ? h("span", { class: "muted" }, v.location) : "",
+      h("span", { class: "pill primary" }, `${bundles.length} bundles`), h("span", { class: "pill" }, `${envNames.length} environments`),
+      h("span", { class: "pill" }, `role: ${ME.role}`)),
+    bar,
+    h("div", { class: "explorer" }, rail, h("div", { class: "explorer-main" }, head, list)));
 }
 
 function revealFlow(vid, bundle, key) {
   const secs = ME.reveal_seconds || 30;
-  modal(`👁 View ${key}`, [
+  modal(`View ${key}`, [
     { node: h("p", { class: "note" }, "Every view is recorded in the audit log with your reason.") },
     { name: "reason", label: "Why do you need to see it?", placeholder: "e.g. BP-123 checking DB connection" }],
     "Reveal", async (v, body) => {
       const r = await api("POST", `/api/vaults/${enc(vid)}/bundles/${enc(bundle)}/keys/${enc(key)}/reveal`, { reason: v.reason.trim() });
       let shown = false, left = r.seconds || secs, value = r.value;
       const code = h("code", {}, "•".repeat(Math.min(Math.max(value.length, 8), 24)));
-      const toggle = h("button", { type: "button", class: "ghost sm", onclick: () => {
-        shown = !shown; code.textContent = shown ? value : "•".repeat(Math.min(Math.max(value.length, 8), 24)); toggle.textContent = shown ? "🙈 Hide" : "👁 Show";
-      } }, "👁 Show");
-      const copy = h("button", { type: "button", class: "secondary sm", onclick: async () => {
+      const toggle = btn({ type: "button", class: "ghost sm", onclick: () => {
+        shown = !shown; code.textContent = shown ? value : "•".repeat(Math.min(Math.max(value.length, 8), 24));
+        toggle.replaceChildren(icon(shown ? "eyeoff" : "eye"), shown ? "Hide" : "Show");
+      } }, "eye", "Show");
+      const copy = btn({ type: "button", class: "secondary sm", onclick: async () => {
         try { await navigator.clipboard.writeText(value); toast("Copied - clear your clipboard when done."); } catch { toast("Copy failed - use Show and copy manually", true); }
-      } }, "⧉ Copy");
+      } }, "copy", "Copy");
       const fill = h("div"), timer = h("span", { class: "muted" }, `hides in ${left}s`);
       body.replaceChildren(h("p", { class: "muted" }, `Version ${r.version} · masked by default`),
         h("div", { class: "secretbox" }, code, toggle, copy), h("div", { class: "bar" }, fill), h("div", { class: "inline" }, timer));
@@ -185,7 +292,7 @@ async function viewBundle(vid, bundle) {
   const base = `/api/vaults/${enc(vid)}/bundles/${enc(bundle)}`;
   const env = envOf(bundle);
 
-  const setValue = (key, mode) => modal(mode === "create" ? `➕ Add key to ${bundle}` : `✏️ Update ${key}`, [
+  const setValue = (key, mode) => modal(mode === "create" ? `Add key to ${bundle}` : `Update ${key}`, [
       ...(mode === "create" ? [{ name: "key", label: "Key name", placeholder: "my-secret__DB_PASSWORD" }] : []),
       { name: "value", label: "New value (hidden while typing)", type: "textarea", masked: true },
       { node: h("label", { class: "inline" }, h("input", { type: "checkbox", onchange: (e) => $("#dlg textarea").classList.toggle("masked", !e.target.checked) }), " show while typing") },
@@ -202,7 +309,7 @@ async function viewBundle(vid, bundle) {
       closeModal(); toast(`${mode === "create" ? "Added" : "Updated"} ${k} → version ${r.version}`); route();
     });
 
-  const del = (key) => modal(`🗑 Delete ${key}?`, [
+  const del = (key) => modal(`Delete ${key}?`, [
       { node: h("p", {}, "Workloads that still reference this key will fail to sync. The previous version stays in the history.") },
       { name: "confirm", label: "Type the key name to confirm" }], "Delete key", async (v) => {
       const r = await api("POST", `${base}/keys/${enc(key)}/delete`, { confirm: v.confirm.trim(), expect_version: b.version });
@@ -218,14 +325,14 @@ async function viewBundle(vid, bundle) {
       (groups[sec] ||= []).push([k, name]);
     }
     list.replaceChildren(...Object.entries(groups).map(([sec, ks]) => h("div", { class: "card secret" },
-      h("div", { class: "secret-head" }, "🔑 ", h("code", {}, sec), h("span", { class: "pill count" }, `${ks.length} key${ks.length > 1 ? "s" : ""}`)),
+      h("div", { class: "secret-head" }, icon("key"), h("code", {}, sec), h("span", { class: "pill count" }, `${ks.length} key${ks.length > 1 ? "s" : ""}`)),
       ks.map(([full, name]) => h("div", { class: "krow" },
         h("div", { class: "kname" }, h("code", { title: full }, name)), h("span", { class: "dots" }, "••••••••"),
         h("div", { class: "acts" },
-          ME.can_reveal ? h("button", { class: "ghost sm", onclick: () => revealFlow(vid, bundle, full) }, "👁 View") : "",
-          can("editor") ? h("button", { class: "ghost sm", onclick: () => setValue(full, "update") }, "✏️ Update") : "",
-          can("admin") ? h("button", { class: "ghost danger sm", onclick: () => del(full) }, "🗑 Delete") : ""))))));
-    if (!list.children.length) list.append(empty(b.keys.length ? "🔎" : "📭", b.keys.length ? "No keys match." : "This bundle has no keys yet."));
+          ME.can_reveal ? btn({ class: "ghost sm", onclick: () => revealFlow(vid, bundle, full) }, "eye", "View") : "",
+          can("editor") ? btn({ class: "ghost sm", onclick: () => setValue(full, "update") }, "edit", "Update") : "",
+          can("admin") ? btn({ class: "ghost danger sm", onclick: () => del(full) }, "trash", "Delete") : ""))))));
+    if (!list.children.length) list.append(empty(b.keys.length ? "search" : "inbox", b.keys.length ? "No keys match." : "This bundle has no keys yet."));
   };
   filter.addEventListener("input", render); render();
 
@@ -233,10 +340,10 @@ async function viewBundle(vid, bundle) {
     crumbs({ label: "Vaults", href: "#/" }, { label: vid, href: `#/v/${enc(vid)}` }, { label: bundle }),
     h("div", { class: "page-head" }, envBadge(env), h("h2", {}, h("code", {}, bundle))),
     h("div", { class: "meta" }, h("span", { class: "pill primary" }, `version ${b.version}`), h("span", { class: "pill" }, `${b.keys.length} keys`),
-      h("span", { class: "pill warn" }, "🔒 values hidden")),
+      h("span", { class: "pill warn" }, icon("lock"), "values hidden")),
     h("div", { class: "toolbar" }, filter, h("span", { class: "spacer" }),
-      h("a", { href: `#/v/${enc(vid)}/b/${enc(bundle)}/versions` }, h("button", { class: "secondary" }, "🕘 Versions")),
-      can("editor") ? h("button", { onclick: () => setValue(null, "create") }, "➕ Add key") : ""),
+      h("a", { href: `#/v/${enc(vid)}/b/${enc(bundle)}/versions` }, btn({ class: "secondary" }, "history", "Versions")),
+      can("editor") ? btn({ onclick: () => setValue(null, "create") }, "plus", "Add key") : ""),
     list);
 }
 
@@ -245,7 +352,7 @@ async function viewVersions(vid, bundle) {
   const [vers, vaults] = await Promise.all([api("GET", `${base}/versions`), api("GET", "/api/vaults")]);
   const canDestroy = can("admin") && vaults.find((x) => x.id === vid)?.can_destroy_versions;
   const currentId = vers.find((v) => v.state === "enabled")?.id;    // what workloads read ("latest")
-  const destroy = (v) => modal(`🗑 Delete version ${v.id} permanently?`, [
+  const destroy = (v) => modal(`Delete version ${v.id} permanently?`, [
       { node: h("p", {}, "This old version is destroyed in the vault and can never be restored. The current version is not affected.") },
       { name: "confirm", label: "Type the version number to confirm" }], "Delete permanently", async (x) => {
       await api("POST", `${base}/versions/${enc(v.id)}/destroy`, { confirm: x.confirm.trim() });
@@ -257,24 +364,25 @@ async function viewVersions(vid, bundle) {
     const diffCell = h("td", {}, !alive ? h("span", { class: "muted" }, "—") : h("button", { class: "link", onclick: async () => {
       try {
         const d = await api("GET", `${base}/versions/${enc(v.id)}/diff`);
-        const part = (icon, ks) => (ks.length ? `${icon} ${ks.join(", ")}` : "");
-        diffCell.replaceChildren([part("➕", d.added), part("➖", d.removed), part("✏️", d.changed)].filter(Boolean).join("   ") || "no key changes");
+        const part = (cls, label, ks) => (ks.length ? h("span", { class: `diff ${cls}` }, `${label} ${ks.join(", ")}`) : "");
+        const parts = [part("add", "+", d.added), part("del", "−", d.removed), part("chg", "~", d.changed)].filter(Boolean);
+        diffCell.replaceChildren(...(parts.length ? parts : [h("span", { class: "muted" }, "no key changes")]));
       } catch (x) { toast(x.message, true); }
     } }, "what changed?"));
     return h("tr", {}, h("td", {}, h("code", {}, v.id), " ", isCurrent ? h("span", { class: "pill primary" }, "current") : ""),
       h("td", { title: fmt(v.created) }, ago(v.created)), h("td", {}, stateBadge(v.state)), diffCell,
       h("td", { class: "row-actions" },
-        can("editor") && !isCurrent && v.state === "enabled" ? h("button", { class: "secondary sm", onclick: () =>
-          modal(`↩️ Restore version ${v.id}?`, [{ node: h("p", {}, "Its content becomes a new current version.") },
+        can("editor") && !isCurrent && v.state === "enabled" ? btn({ class: "secondary sm", onclick: () =>
+          modal(`Restore version ${v.id}?`, [{ node: h("p", {}, "Its content becomes a new current version.") },
             { name: "confirm", label: "Type the version number to confirm" }], "Restore", async (x) => {
             const r = await api("POST", `${base}/versions/${enc(v.id)}/restore`, { confirm: x.confirm.trim() });
             closeModal(); toast(`Restored ${v.id} as version ${r.version}.`); route();
-          }) }, "↩️ Restore") : "", " ",
-        canDestroy && !isCurrent && alive ? h("button", { class: "ghost danger sm", onclick: () => destroy(v) }, "🗑 Delete") : ""));
+          }) }, "restore", "Restore") : "", " ",
+        canDestroy && !isCurrent && alive ? btn({ class: "ghost danger sm", onclick: () => destroy(v) }, "trash", "Delete") : ""));
   });
   return h("div", {},
     crumbs({ label: "Vaults", href: "#/" }, { label: vid, href: `#/v/${enc(vid)}` }, { label: bundle, href: `#/v/${enc(vid)}/b/${enc(bundle)}` }, { label: "Versions" }),
-    h("div", { class: "page-head" }, envBadge(envOf(bundle)), h("h2", {}, "🕘 Versions of ", h("code", {}, bundle))),
+    h("div", { class: "page-head" }, envBadge(envOf(bundle)), h("h2", {}, "Versions of ", h("code", {}, bundle))),
     h("p", { class: "muted" }, "The current version is what workloads read. It can never be deleted."),
     h("div", { class: "card" }, h("table", {}, h("tr", {}, ["Version", "Created", "State", "Keys", ""].map((t) => h("th", {}, t))), rows)));
 }
@@ -296,7 +404,7 @@ async function viewAudit() {
     labelTables(tbody);
   };
   filter.addEventListener("input", render); render();
-  return h("div", {}, crumbs({ label: "Audit log" }), h("div", { class: "page-head" }, h("h2", {}, "📜 Audit log")),
+  return h("div", {}, crumbs({ label: "Audit log" }), pageHead("list", "Audit log"),
     h("p", { class: "muted" }, "Last 500 events. Secret values are never recorded."),
     h("div", { class: "toolbar" }, filter), h("div", { class: "card" }, h("table", {}, tbody)));
 }
@@ -304,7 +412,7 @@ async function viewAudit() {
 async function viewUsers() {
   const users = await api("GET", "/api/users");
   const roleColor = { admin: "err", editor: "primary", viewer: "" };
-  const edit = (u) => modal(u ? `✏️ Edit ${u.email}` : "➕ Add user", [
+  const edit = (u) => modal(u ? `Edit ${u.email}` : "Add user", [
       ...(u ? [] : [{ name: "email", label: "Google account email", type: "email" }]),
       { name: "role", label: "Role", type: "select", options: ROLES, value: u?.role || "viewer" },
       { node: h("p", { class: "muted" }, "viewer: sees key names · editor: adds/updates secrets · admin: also views, deletes, manages users and reads the audit log") },
@@ -313,9 +421,9 @@ async function viewUsers() {
       await api("PUT", "/api/users", { email: u ? u.email : v.email, role: v.role, active: v.active });
       closeModal(); toast("Saved."); route();
     });
-  const initials = (e) => e.split("@")[0].split(/[._-]/).map((p) => p[0] || "").join("").slice(0, 2).toUpperCase();
-  return h("div", {}, crumbs({ label: "Users" }),
-    h("div", { class: "page-head" }, h("h2", {}, "👥 Users"), h("span", { class: "spacer" }), h("button", { onclick: () => edit(null) }, "➕ Add user")),
+  const head = pageHead("users", "Users");
+  head.append(h("span", { class: "spacer" }), btn({ onclick: () => edit(null) }, "plus", "Add user"));
+  return h("div", {}, crumbs({ label: "Users" }), head,
     h("div", { class: "stats" }, ROLES.map((r) => h("div", { class: "stat" }, h("b", {}, String(users.filter((u) => u.role === r && u.active).length)), h("span", {}, `${r}s`)))),
     h("div", { class: "card" }, h("table", {},
       h("tr", {}, ["User", "Role", "Status", "Last login", "Added by", ""].map((t) => h("th", {}, t))),
@@ -324,7 +432,7 @@ async function viewUsers() {
         h("td", {}, h("span", { class: `pill ${roleColor[u.role]}` }, u.role)),
         h("td", {}, h("span", { class: "pill " + (u.active ? "ok" : "") }, u.active ? "active" : "disabled")),
         h("td", { title: fmt(u.last_login) }, u.last_login ? ago(u.last_login) : "never"), h("td", { class: "muted" }, u.created_by || ""),
-        h("td", { class: "row-actions" }, h("button", { class: "ghost sm", onclick: () => edit(u) }, "✏️ Edit")))))));
+        h("td", { class: "row-actions" }, btn({ class: "ghost sm", onclick: () => edit(u) }, "edit", "Edit")))))));
 }
 
 // Phone layout shows each row as a card: copy column headers onto cells (data-label).
@@ -360,17 +468,21 @@ async function route() {
     view.replaceChildren(node);
     window.scrollTo(0, 0);
   } catch (x) {
-    view.replaceChildren(h("div", { class: "card" }, empty("⚠️", x.message)));
+    view.replaceChildren(h("div", { class: "card" }, empty("alert", x.message)));
   }
 }
 
 async function boot() {
   ME = await api("GET", "/api/me");
   document.title = `Secret Manager · ${ME.banner}`;
-  $("#banner").textContent = ME.banner;
+  const kind = envKind(ME.banner);
+  document.body.classList.toggle("env-prod", kind === "prod");
+  $("#banner").textContent = ME.banner || "";
+  $("#banner").className = `banner ${kind}`;
+  $("#banner").hidden = !ME.banner;
   $("#who").textContent = ME.user || "";
   $("#role").textContent = ME.role || "";
-  $("#avatar").textContent = (ME.user || "?").slice(0, 2).toUpperCase();
+  $("#avatar").textContent = initials(ME.user);
   document.querySelectorAll("[data-role]").forEach((a) => (a.hidden = !can(a.dataset.role)));
   if (ME.user && location.hash.startsWith("#/login")) location.hash = "#/";
   route();
@@ -381,6 +493,7 @@ document.addEventListener("keydown", (e) => {
     const s = $("input.search"); if (s) { e.preventDefault(); s.focus(); }
   }
 });
+document.querySelectorAll("[data-icon]").forEach((el) => el.prepend(icon(el.dataset.icon)));
 $("#logout").addEventListener("click", async () => { await api("POST", "/auth/logout"); ME = null; await boot(); });
 window.addEventListener("hashchange", route);
 boot();

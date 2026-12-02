@@ -17,10 +17,19 @@ with sync_playwright() as p:
         page.on("console", lambda m: m.type == "error" and errors.append(m.text))
 
         page.goto(f"{URL}/#/login"); page.wait_for_selector("text=DEV LOGIN")
+        assert page.locator("#top").is_hidden(), "header (Sign out) visible on the login page"
         page.screenshot(path=f"{OUT}/{name}-1-login.png")
         page.fill("input[type=email]", "admin@example.com"); page.click("text=Sign in (dev)")
         page.wait_for_selector("text=stg--api"); page.screenshot(path=f"{OUT}/{name}-2-bundles.png", full_page=True)
-        page.click("text=stg--api"); page.wait_for_selector("text=DB_PASSWORD")
+        assert page.locator(".brow").count() == 3, "explorer should list all 3 test bundles"
+        assert page.locator(".env-rail").bounding_box()["y"] <= page.locator(".blist").bounding_box()["y"], "env selector rendered below the list"
+        page.click(".rail-item:has-text('prod')")
+        assert page.locator(".brow").count() == 1 and "env=prod" in page.url, "env rail did not filter to prod"
+        page.click(".rail-item.all")
+        page.fill("input.search", "stg web")
+        assert page.locator(".brow").count() == 1, "multi-word search should match only stg--web"
+        page.fill("input.search", "stg api"); page.press("input.search", "Enter")
+        page.wait_for_selector("text=DB_PASSWORD")
         page.screenshot(path=f"{OUT}/{name}-3-keys.png", full_page=True)
         assert "seed-value" not in page.content(), "secret value visible in the page"
         page.click("button:has-text('View') >> nth=0"); page.wait_for_selector("dialog[open]")
@@ -42,6 +51,8 @@ with sync_playwright() as p:
         page.screenshot(path=f"{OUT}/{name}-7-audit.png", full_page=True)
         width = page.evaluate("document.documentElement.scrollWidth")
         assert width <= w + 1, f"{name}: page scrolls horizontally ({width}px > {w}px)"
+        page.click("#logout"); page.wait_for_selector("text=DEV LOGIN")
+        assert page.locator("#top").is_hidden(), "header (Sign out) still visible after signing out"
         assert not errors, f"{name}: browser errors: {errors}"
         print(f"{name}: ok, no JS errors, no horizontal scroll")
         page.close()
