@@ -9,6 +9,7 @@ gen() { [ -s "secrets/$1" ] || head -c 48 /dev/urandom | base64 | tr -d '/+=\n' 
 gen db_owner_password
 gen app_db_password
 gen session_key
+gen backup_key
 [ -s secrets/database_url ] || printf 'postgresql://usm_app:%s@db:5432/usm' "$(cat secrets/app_db_password)" > secrets/database_url
 touch secrets/google_client_secret secrets/vault_credentials
 chmod 644 secrets/*          # readable by the non-root container users; protected by the 0700 directory

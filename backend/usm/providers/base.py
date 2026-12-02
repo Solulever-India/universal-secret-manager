@@ -31,6 +31,7 @@ class Version:
 class VaultProvider(ABC):
     kind = "abstract"
     can_destroy_versions = False      # providers that can permanently delete a single old version set this
+    can_delete_bundles = False        # providers that can delete and re-create a whole bundle set this
 
     def __init__(self, cfg: dict):
         self.cfg = cfg
@@ -58,7 +59,32 @@ class VaultProvider(ABC):
     def _destroy(self, bundle: str, version: str) -> None:
         raise ProviderError("this vault does not support deleting single versions")
 
-    # There is deliberately NO way to delete a whole bundle (secret) through this interface.
+    def _delete(self, bundle: str) -> None:
+        raise ProviderError("this vault does not support deleting bundles")
+
+    def _create(self, bundle: str, data: dict) -> str:
+        raise ProviderError("this vault does not support creating bundles")
+
+    # ---- whole-bundle delete / restore (callers check policy, back up first and audit) --------------------
+    def backup_copy(self, bundle: str) -> tuple[dict, str]:
+        """Current content, ONLY for the encrypted pre-delete backup. Never return it to a client."""
+        self.check_bundle(bundle)
+        return self._read(bundle)
+
+    def delete_bundle(self, bundle: str) -> None:
+        self.check_bundle(bundle)
+        if not self.can_delete_bundles:
+            raise ProviderError("this vault does not support deleting bundles")
+        self._delete(bundle)
+
+    def create_bundle(self, bundle: str, data: dict) -> str:
+        """Re-create a deleted bundle from its backup. Refuses if a bundle with that name exists."""
+        self.check_bundle(bundle)
+        if not self.can_delete_bundles:
+            raise ProviderError("this vault does not support creating bundles")
+        if any(b.name == bundle for b in self.list_bundles()):
+            raise ProviderError(f"{bundle} already exists")
+        return self._create(bundle, data)
 
     # ---- shared logic (same for every vault) ----------------------------------------------------------------
     def check_bundle(self, bundle: str) -> None:

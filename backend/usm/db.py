@@ -73,6 +73,31 @@ class DB:
                            updated_at = now(), updated_by = EXCLUDED.updated_by""",
                       {"n": org_name, "l": logo, "t": logo_type, "keep": keep_logo, "by": by})
 
+    # ---- deleted bundles (payload is encrypted by the caller, never plaintext) ----
+    def add_bundle_backup(self, vault: str, bundle: str, version: str, key_count: int, payload: bytes, by: str, reason: str) -> int:
+        with self.pool.connection() as c:
+            return c.execute("""INSERT INTO deleted_bundles (vault, bundle, from_version, key_count, payload, deleted_by, reason)
+                                VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id""",
+                             (vault, bundle, version, key_count, payload, by, reason)).fetchone()["id"]
+
+    def set_backup_status(self, backup_id: int, status: str, by: str | None = None) -> None:
+        with self.pool.connection() as c:
+            if status == "restored":
+                c.execute("UPDATE deleted_bundles SET status = %s, restored_at = now(), restored_by = %s WHERE id = %s",
+                          (status, by, backup_id))
+            else:
+                c.execute("UPDATE deleted_bundles SET status = %s WHERE id = %s", (status, backup_id))
+
+    def list_deleted_bundles(self) -> list[dict]:
+        with self.pool.connection() as c:
+            return c.execute("""SELECT id, vault, bundle, from_version, key_count, status, reason, deleted_at, deleted_by,
+                                       restored_at, restored_by
+                                FROM deleted_bundles WHERE status IN ('deleted', 'restored') ORDER BY id DESC LIMIT 200""").fetchall()
+
+    def get_bundle_backup(self, backup_id: int) -> dict | None:
+        with self.pool.connection() as c:
+            return c.execute("SELECT id, vault, bundle, status, payload FROM deleted_bundles WHERE id = %s", (backup_id,)).fetchone()
+
     # ---- audit ----
     def audit(self, actor: str, action: str, ok: bool, vault: str | None = None, bundle: str | None = None,
               key: str | None = None, from_version: str | None = None, to_version: str | None = None,

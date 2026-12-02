@@ -8,6 +8,17 @@ import zlib
 from playwright.sync_api import sync_playwright
 
 URL, OUT = os.environ["USM_UI_URL"], sys.argv[1]
+POP = ".menu-pop:not([hidden])"
+
+
+def menu_items(page, trigger):
+    page.click(trigger); page.wait_for_selector(POP)
+    return [t.strip() for t in page.locator(f"{POP} [role=menuitem]").all_inner_texts()]
+
+
+def pick(page, trigger, item):
+    assert item in menu_items(page, trigger), f"menu item {item!r} missing"
+    page.click(f"{POP} [role=menuitem]:has-text('{item}')")
 SIZES = {"desktop": (1366, 850), "phone": (390, 844)}
 
 
@@ -39,11 +50,23 @@ with sync_playwright() as p:
         page.click(".rail-item.all")
         page.fill("input.search", "stg web")
         assert page.locator(".brow").count() == 1, "multi-word search should match only stg--web"
+        page.fill("input.search", "")
+        items = menu_items(page, ".brow:has-text('stg--web') .icon-btn")
+        assert items == ["Open", "Add key", "Versions", "Delete bundle"], f"admin bundle menu: {items}"
+        bg = page.evaluate("getComputedStyle(document.querySelector('.menu-pop:not([hidden]) .menu-item.danger')).backgroundColor")
+        assert bg in ("transparent", "rgba(0, 0, 0, 0)"), f"danger menu item is filled ({bg}), its label is unreadable"
+        page.screenshot(path=f"{OUT}/{name}-2b-bundle-menu.png")
+        page.keyboard.press("Escape"); assert page.locator(POP).count() == 0, "Esc did not close the menu"
+        assert "Delete bundle" not in menu_items(page, ".brow:has-text('prod--api') .icon-btn"), "prod bundle offers Delete"
+        page.keyboard.press("Escape")
+        pick(page, ".brow:has-text('stg--web') .icon-btn", "Add key"); page.wait_for_selector("dialog[open] >> text=Add key to stg--web")
+        assert "add=1" not in page.url, "?add=1 left in the URL"
+        page.click("#dlg-cancel"); page.goto(f"{URL}/#/v/test"); page.wait_for_selector("text=stg--api")
         page.fill("input.search", "stg api"); page.press("input.search", "Enter")
         page.wait_for_selector("text=DB_PASSWORD")
         page.screenshot(path=f"{OUT}/{name}-3-keys.png", full_page=True)
         assert "seed-value" not in page.content(), "secret value visible in the page"
-        page.click("button:has-text('View') >> nth=0"); page.wait_for_selector("dialog[open]")
+        pick(page, ".krow .icon-btn >> nth=0", "View value"); page.wait_for_selector("dialog[open]")
         page.fill("input[name=reason]", "UI smoke test"); page.click("#dlg-ok"); page.wait_for_selector("text=masked by default")
         page.screenshot(path=f"{OUT}/{name}-3b-reveal-masked.png")
         assert "seed-value" not in page.inner_text("dialog"), "revealed value not masked by default"
@@ -51,7 +74,7 @@ with sync_playwright() as p:
         assert "seed-value" in page.inner_text("dialog"), "Show did not unmask"
         page.click("#dlg-cancel")
         assert "seed-value" not in page.content(), "value left in the page after closing"
-        page.click("button:has-text('Update') >> nth=0"); page.wait_for_selector("dialog[open]")
+        pick(page, ".krow .icon-btn >> nth=0", "Update value"); page.wait_for_selector("dialog[open]")
         page.screenshot(path=f"{OUT}/{name}-4-update-dialog.png")
         page.click("#dlg-cancel")
         page.click("text=Versions"); page.wait_for_selector("text=current")
@@ -60,6 +83,20 @@ with sync_playwright() as p:
         page.screenshot(path=f"{OUT}/{name}-6-users.png", full_page=True)
         page.goto(f"{URL}/#/audit"); page.wait_for_selector("text=Audit log")
         page.screenshot(path=f"{OUT}/{name}-7-audit.png", full_page=True)
+        page.goto(f"{URL}/#/v/test"); page.wait_for_selector("text=stg--web")
+        pick(page, ".brow:has-text('stg--web') .icon-btn", "Delete bundle"); page.wait_for_selector("dialog[open]")
+        page.fill("input[name=reason]", "UI test delete"); page.fill("input[name=confirm]", "stg--wrong")
+        n = len(errors); page.click("#dlg-ok"); page.wait_for_selector("#dlg-err:not([hidden])")
+        assert all("400" in e for e in errors[n:]), errors[n:]
+        del errors[n:]                                  # the expected 400 for the wrong name
+        page.fill("input[name=confirm]", "stg--web"); page.screenshot(path=f"{OUT}/{name}-7b-delete-bundle.png"); page.click("#dlg-ok")
+        page.wait_for_selector("text=A backup was kept")
+        page.wait_for_function("document.querySelectorAll('.brow').length === 2")
+        page.goto(f"{URL}/#/settings"); page.wait_for_selector("text=Organization branding")
+        page.click(".deleted tr:has-text('stg--web') button:has-text('Restore') >> nth=0"); page.wait_for_selector("dialog[open]")
+        page.fill("input[name=confirm]", "stg--web"); page.click("#dlg-ok"); page.wait_for_selector("text=Restored stg--web")
+        page.screenshot(path=f"{OUT}/{name}-7c-deleted-bundles.png", full_page=True)
+        page.goto(f"{URL}/#/v/test/b/stg--web"); page.wait_for_selector(".krow")
         page.goto(f"{URL}/#/settings"); page.wait_for_selector("text=Organization branding")
         page.fill(".settings input.full", "Acme Corp")
         page.set_input_files("input.file-in", files=[{"name": "logo.png", "mimeType": "image/png", "buffer": png()}])
@@ -84,18 +121,22 @@ with sync_playwright() as p:
         page.close()
 
     # role checks in the browser: viewer = names only, editor = add/update only (users created by the API tests)
-    expect = {"viewer@example.com": {"View": 0, "Update": 0, "Delete": 0, "Add key": 0},
-              "editor@example.com": {"View": 0, "Update": 1, "Delete": 0, "Add key": 1}}
+    expect = {"viewer@example.com": {"bundle": ["Open", "Versions"], "key": [], "add": False},
+              "editor@example.com": {"bundle": ["Open", "Add key", "Versions"], "key": ["Update value"], "add": True}}
     for email, want in expect.items():
         page = browser.new_page(viewport={"width": 1366, "height": 850})
         page.goto(f"{URL}/#/login"); page.wait_for_selector("text=DEV LOGIN")
         page.fill("input[type=email]", email); page.click("text=Sign in (dev)")
-        page.wait_for_selector("text=stg--api"); page.click("text=stg--api"); page.wait_for_selector("text=DB_PASSWORD")
-        got = {b: page.locator(f"button:has-text('{b}')").count() for b in want}
-        ok = all((got[b] > 0) == bool(want[b]) for b in want)
-        assert ok, f"{email}: buttons {got}, expected {want}"
+        page.wait_for_selector("text=stg--api")
+        got = {"bundle": menu_items(page, ".brow:has-text('stg--api') .icon-btn")}
+        page.keyboard.press("Escape")
+        page.click("text=stg--api"); page.wait_for_selector("text=DB_PASSWORD")
+        got["key"] = menu_items(page, ".krow .icon-btn >> nth=0") if page.locator(".krow .icon-btn").count() else []
+        got["add"] = page.locator("button:has-text('Add key')").count() > 0
+        assert page.locator("button:has-text('Delete bundle')").count() == 0, f"{email}: Delete bundle shown"
+        assert got == want, f"{email}: got {got}, expected {want}"
         assert page.locator("nav a:has-text('Users')").is_hidden() and page.locator("nav a:has-text('Audit')").is_hidden()
         page.screenshot(path=f"{OUT}/role-{email.split('@')[0]}-keys.png", full_page=True)
-        print(f"{email.split('@')[0]}: buttons {got} - ok")
+        print(f"{email.split('@')[0]}: {got} - ok")
         page.close()
     browser.close()

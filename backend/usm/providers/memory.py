@@ -10,6 +10,7 @@ from .base import Bundle, ProviderError, VaultProvider, Version, parse_bundle
 class MemoryVault(VaultProvider):
     kind = "memory"
     can_destroy_versions = True
+    can_delete_bundles = True
 
     def __init__(self, cfg: dict):
         super().__init__(cfg)
@@ -52,3 +53,12 @@ class MemoryVault(VaultProvider):
     def _destroy(self, bundle: str, version: str) -> None:
         v = self.store[bundle][int(version) - 1]
         v["state"], v["raw"] = "destroyed", ""
+
+    def _delete(self, bundle: str) -> None:
+        if bundle not in self.store:
+            raise ProviderError(f"{bundle} not found")
+        del self.store[bundle]
+
+    def _create(self, bundle: str, data: dict) -> str:
+        self.store[bundle] = [self._ver(json.dumps(data))]
+        return "1"

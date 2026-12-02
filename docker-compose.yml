@@ -45,7 +45,8 @@ services:
       DATABASE_URL_FILE: /run/secrets/database_url
       USM_SESSION_KEY_FILE: /run/secrets/session_key
       USM_GOOGLE_CLIENT_SECRET_FILE: /run/secrets/google_client_secret
-    secrets: [database_url, session_key, google_client_secret, vault_credentials]
+      USM_BACKUP_KEY_FILE: /run/secrets/backup_key
+    secrets: [database_url, session_key, google_client_secret, vault_credentials, backup_key]
     volumes:
       - ${USM_CONFIG_FILE:-./config/config.yaml}:/etc/usm/config.yaml:ro
     depends_on:
@@ -65,6 +66,7 @@ secrets:
   session_key:          { file: ./secrets/session_key }
   google_client_secret: { file: ./secrets/google_client_secret }
   vault_credentials:    { file: ./secrets/vault_credentials }
+  backup_key:           { file: ./secrets/backup_key }
 
 volumes:
   db-data:

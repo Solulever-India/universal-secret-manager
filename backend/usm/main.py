@@ -1,11 +1,16 @@
 """Universal Secret Manager API. Secret values are write-only: never returned, logged or echoed."""
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
+import json
 import logging
+import re
 import secrets
 import unicodedata
+
+from cryptography.fernet import Fernet, InvalidToken
 
 from authlib.integrations.starlette_client import OAuth, OAuthError
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile
@@ -181,9 +186,23 @@ def provider_call(fn, *a, **kw):
         raise HTTPException(409, str(e))
 
 
+VAULT_CFG = {v["id"]: v for v in S.vaults}
+PROD_ENV = re.compile(r"(^|[-_])prod(uction)?$", re.I)
+FERNET = Fernet(base64.urlsafe_b64encode(hashlib.sha256(S.backup_key.encode()).digest())) if S.backup_key else None
+
+
+def bundle_delete_allowed(vid: str) -> bool:
+    return bool(vid in VAULTS and VAULTS[vid][1].can_delete_bundles and VAULT_CFG[vid].get("allow_bundle_delete") and FERNET)
+
+
+def is_prod_bundle(bundle: str) -> bool:
+    return "--" in bundle and bool(PROD_ENV.search(bundle.split("--", 1)[0]))
+
+
 @app.get("/api/vaults")
 async def list_vaults(user: User = Depends(needs("viewer"))):
-    ok = [{"id": vid, "label": label, "location": p.location(), "kind": p.kind, "can_destroy_versions": p.can_destroy_versions}
+    ok = [{"id": vid, "label": label, "location": p.location(), "kind": p.kind, "can_destroy_versions": p.can_destroy_versions,
+           "can_delete_bundles": bundle_delete_allowed(vid)}
           for vid, (label, p) in VAULTS.items()]
     return ok + [{"id": vid, "label": label, "location": err, "kind": "error"} for vid, (label, err) in VAULT_ERRORS.items()]
 
@@ -305,6 +324,68 @@ async def destroy_version(request: Request, vid: str, bundle: str, version: str,
         raise HTTPException(409, str(e))
     db.audit(user.email, "delete_version", True, vid, bundle, None, version, client_ip=ip(request))
     return {"ok": True}
+
+
+class DeleteBundle(BaseModel):
+    confirm: str
+    reason: str
+
+
+@app.post("/api/vaults/{vid}/bundles/{bundle}/delete")
+async def delete_bundle(request: Request, vid: str, bundle: str, body: DeleteBundle, user: User = Depends(needs("admin"))):
+    """Delete a whole bundle. Policy: vault opted in, never a prod environment, typed name + reason, encrypted backup first."""
+    p = vault(vid)
+    if not bundle_delete_allowed(vid):
+        raise HTTPException(403, "deleting bundles is turned off for this vault")
+    if is_prod_bundle(bundle):
+        raise HTTPException(403, "bundles of a prod environment cannot be deleted here")
+    if body.confirm != bundle:
+        raise HTTPException(400, "type the exact bundle name to confirm")
+    reason = body.reason.strip()
+    if len(reason) < 5:
+        raise HTTPException(400, "give a short reason (min 5 characters) - it goes into the audit log")
+    data, ver = provider_call(p.backup_copy, bundle)
+    backup_id = db.add_bundle_backup(vid, bundle, ver, len(data), FERNET.encrypt(json.dumps(data).encode()), user.email, reason[:500])
+    try:
+        p.delete_bundle(bundle)
+    except ProviderError as e:
+        db.set_backup_status(backup_id, "delete_failed")
+        db.audit(user.email, "delete_bundle", False, vid, bundle, None, ver, client_ip=ip(request), reason=str(e))
+        raise HTTPException(409, str(e))
+    db.set_backup_status(backup_id, "deleted")
+    db.audit(user.email, "delete_bundle", True, vid, bundle, None, ver, client_ip=ip(request), why=reason[:200],
+             keys=len(data), backup_id=backup_id)
+    return {"ok": True, "backup_id": backup_id}
+
+
+@app.get("/api/deleted-bundles")
+async def deleted_bundles(user: User = Depends(needs("admin"))):
+    return db.list_deleted_bundles()
+
+
+@app.post("/api/deleted-bundles/{backup_id}/restore")
+async def restore_bundle(request: Request, backup_id: int, body: Confirm, user: User = Depends(needs("admin"))):
+    row = db.get_bundle_backup(backup_id)
+    if not row or row["status"] != "deleted":
+        raise HTTPException(404, "no restorable backup with that id")
+    if body.confirm != row["bundle"]:
+        raise HTTPException(400, "type the exact bundle name to confirm")
+    if not FERNET:
+        raise HTTPException(409, "restore needs the backup key (USM_BACKUP_KEY_FILE)")
+    try:
+        data = json.loads(FERNET.decrypt(bytes(row["payload"])))
+    except InvalidToken:
+        raise HTTPException(409, "this backup was encrypted with a different backup key and cannot be read")
+    p = vault(row["vault"])
+    try:
+        new = p.create_bundle(row["bundle"], data)
+    except ProviderError as e:
+        db.audit(user.email, "restore_bundle", False, row["vault"], row["bundle"], client_ip=ip(request), backup_id=backup_id, reason=str(e))
+        raise HTTPException(409, str(e))
+    db.set_backup_status(backup_id, "restored", user.email)
+    db.audit(user.email, "restore_bundle", True, row["vault"], row["bundle"], None, None, new, client_ip=ip(request),
+             backup_id=backup_id, keys=len(data))
+    return {"version": new}
 
 
 # ---- admin ---------------------------------------------------------------------------------------------------

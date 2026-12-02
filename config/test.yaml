@@ -16,6 +16,7 @@ vaults:
   - id: test
     label: Test vault
     provider: memory
+    allow_bundle_delete: true
     memory:
       bundle_filter: "--"
       seed:

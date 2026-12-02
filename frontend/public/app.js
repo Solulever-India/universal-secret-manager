@@ -91,6 +91,62 @@ const crumbs = (...parts) => h("div", { class: "crumbs" },
 const empty = (iconName, text) => h("div", { class: "empty" }, h("div", { class: "big" }, icon(iconName)), h("p", {}, text));
 const searchBox = (ph, value = "") => h("input", { class: "search", type: "search", placeholder: `${ph}  ( / )`, value, autocomplete: "off" });
 
+// Action menu behind an edit icon. items = [{label, icon, href | onclick, danger}]; falsy items are skipped.
+let closeOpenMenu = null;
+function menu(label, items) {
+  items = items.filter(Boolean);
+  if (!items.length) return "";
+  const pop = h("div", { class: "menu-pop", role: "menu", hidden: true });
+  const trig = h("button", { type: "button", class: "icon-btn", title: label, "aria-label": label, "aria-haspopup": "menu", "aria-expanded": "false" }, icon("edit"));
+  const wrap = h("div", { class: "menu" }, trig, pop);
+  const entries = () => [...pop.querySelectorAll("[role=menuitem]")];
+  const close = () => {
+    pop.hidden = true; trig.setAttribute("aria-expanded", "false");
+    document.removeEventListener("click", outside, true);
+    if (closeOpenMenu === close) closeOpenMenu = null;
+  };
+  const outside = (e) => { if (!wrap.contains(e.target)) close(); };
+  const open = () => {
+    closeOpenMenu?.();
+    pop.hidden = false; trig.setAttribute("aria-expanded", "true");
+    const r = trig.getBoundingClientRect();
+    pop.classList.toggle("up", r.bottom + pop.offsetHeight + 12 > window.innerHeight && r.top > pop.offsetHeight + 12);
+    document.addEventListener("click", outside, true);
+    closeOpenMenu = close;
+    entries()[0]?.focus();
+  };
+  pop.append(...items.map((it) => {
+    const attrs = { role: "menuitem", class: "menu-item" + (it.danger ? " danger" : ""),
+      onclick: (e) => { e.stopPropagation(); close(); it.onclick?.(e); } };
+    return it.href ? h("a", { ...attrs, href: it.href }, icon(it.icon), it.label) : h("button", { ...attrs, type: "button" }, icon(it.icon), it.label);
+  }));
+  trig.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); pop.hidden ? open() : close(); });
+  wrap.addEventListener("keydown", (e) => {
+    const list = entries(), i = list.indexOf(document.activeElement);
+    if (e.key === "Escape" && !pop.hidden) { e.stopPropagation(); close(); trig.focus(); }
+    else if ((e.key === "ArrowDown" || e.key === "ArrowUp") && !pop.hidden) {
+      e.preventDefault(); e.stopPropagation();
+      list[(i + (e.key === "ArrowDown" ? 1 : list.length - 1)) % list.length]?.focus();
+    }
+  });
+  return wrap;
+}
+window.addEventListener("hashchange", () => closeOpenMenu?.());
+
+const isProdEnv = (env) => /(^|[-_])prod(uction)?$/i.test(env);
+// Delete a whole bundle: admin only, never prod, type the full name + a reason. The server keeps an encrypted backup.
+function deleteBundleFlow(vid, bundle, after) {
+  modal(`Delete bundle ${bundle}?`, [
+    { node: h("p", { class: "alert" }, icon("alert"), h("span", {}, "Workloads that read this bundle stop getting their secrets on the next sync.")) },
+    { node: h("p", { class: "muted" }, "An encrypted copy of the current version is kept, so an admin can restore it from Settings → Deleted bundles. Older versions are gone with the bundle.") },
+    { name: "reason", label: "Why are you deleting it?", placeholder: "e.g. TICKET-123 environment decommissioned" },
+    { name: "confirm", label: "Type the full bundle name to confirm", placeholder: bundle }],
+    "Delete bundle", async (v) => {
+      await api("POST", `/api/vaults/${enc(vid)}/bundles/${enc(bundle)}/delete`, { confirm: v.confirm.trim(), reason: v.reason.trim() });
+      closeModal(); toast(`Deleted ${bundle}. A backup was kept.`); after();
+    }, { danger: true });
+}
+
 // Modal: fields = [{name, label, type, ...} | {node}], onOk(values) -> Promise. Errors stay inside the dialog.
 function modal(title, fields, okLabel, onOk, { danger = false, cancel = "Cancel" } = {}) {
   const dlg = $("#dlg"), body = $("#dlg-body"), err = $("#dlg-err"), ok = $("#dlg-ok");
@@ -213,11 +269,19 @@ async function viewBundles(vid, q) {
     const cut = parts.findIndex((_, i) => i > 0 && envs[e].some((x) => groupOf(x.name) === parts.slice(0, i).join("-")));
     const base = cut > 0 ? parts.slice(0, cut).join("-") : g;
     const tags = base === g ? [] : g.slice(base.length + 1).split("-");
-    return h("a", { class: `brow ${envClass(e)}`, href: `#/v/${enc(vid)}/b/${enc(b.name)}` },
-      h("span", { class: "bicon" }, icon(/(^|-)certs?$/.test(g) ? "shield" : "box")),
-      h("span", { class: "bmain" }, h("span", { class: "bname" }, base, ...tags.map((t) => h("span", { class: "tag" }, t))),
-        h("code", { class: "bfull" }, b.name)),
-      h("span", { class: "chev" }, icon("chevron")));
+    const href = `#/v/${enc(vid)}/b/${enc(b.name)}`;
+    return h("div", { class: `brow ${envClass(e)}` },
+      h("a", { class: "blink", href },
+        h("span", { class: "bicon" }, icon(/(^|-)certs?$/.test(g) ? "shield" : "box")),
+        h("span", { class: "bmain" }, h("span", { class: "bname" }, base, ...tags.map((t) => h("span", { class: "tag" }, t))),
+          h("code", { class: "bfull" }, b.name)),
+        h("span", { class: "chev" }, icon("chevron"))),
+      menu(`Actions for ${b.name}`, [
+        { label: "Open", icon: "box", href },
+        can("editor") && { label: "Add key", icon: "plus", href: `${href}?add=1` },
+        { label: "Versions", icon: "history", href: `${href}/versions` },
+        can("admin") && v?.can_delete_bundles && !isProdEnv(e) && { label: "Delete bundle", icon: "trash", danger: true,
+          onclick: () => deleteBundleFlow(vid, b.name, route) }]));
   };
   const highlight = () => rows.forEach((r, i) => r.classList.toggle("sel", i === sel && document.activeElement === search));
 
@@ -251,7 +315,7 @@ async function viewBundles(vid, q) {
       sel = Math.max(0, Math.min(rows.length - 1, sel + (ev.key === "ArrowDown" ? 1 : -1)));
       highlight(); rows[sel]?.scrollIntoView({ block: "nearest" });
     } else if (ev.key === "Enter" && rows[sel]) {
-      ev.preventDefault(); location.hash = rows[sel].getAttribute("href");
+      ev.preventDefault(); location.hash = rows[sel].querySelector("a.blink").getAttribute("href");
     } else if (ev.key === "Escape" && search.value) {
       search.value = ""; render();
     }
@@ -297,8 +361,8 @@ function revealFlow(vid, bundle, key) {
     });
 }
 
-async function viewBundle(vid, bundle) {
-  const b = await api("GET", `/api/vaults/${enc(vid)}/bundles/${enc(bundle)}`);
+async function viewBundle(vid, bundle, q) {
+  const [b, vaults] = await Promise.all([api("GET", `/api/vaults/${enc(vid)}/bundles/${enc(bundle)}`), api("GET", "/api/vaults")]);
   const base = `/api/vaults/${enc(vid)}/bundles/${enc(bundle)}`;
   const env = envOf(bundle);
 
@@ -338,23 +402,30 @@ async function viewBundle(vid, bundle) {
       h("div", { class: "secret-head" }, icon("key"), h("code", {}, sec), h("span", { class: "pill count" }, `${ks.length} key${ks.length > 1 ? "s" : ""}`)),
       ks.map(([full, name]) => h("div", { class: "krow" },
         h("div", { class: "kname" }, h("code", { title: full }, name)), h("span", { class: "dots" }, "••••••••"),
-        h("div", { class: "acts" },
-          ME.can_reveal ? btn({ class: "ghost sm", onclick: () => revealFlow(vid, bundle, full) }, "eye", "View") : "",
-          can("editor") ? btn({ class: "ghost sm", onclick: () => setValue(full, "update") }, "edit", "Update") : "",
-          can("admin") ? btn({ class: "ghost danger sm", onclick: () => del(full) }, "trash", "Delete") : ""))))));
+        menu(`Actions for ${full}`, [
+          ME.can_reveal && { label: "View value", icon: "eye", onclick: () => revealFlow(vid, bundle, full) },
+          can("editor") && { label: "Update value", icon: "edit", onclick: () => setValue(full, "update") },
+          can("admin") && { label: "Delete key", icon: "trash", danger: true, onclick: () => del(full) }]))))));
     if (!list.children.length) list.append(empty(b.keys.length ? "search" : "inbox", b.keys.length ? "No keys match." : "This bundle has no keys yet."));
   };
   filter.addEventListener("input", render); render();
 
-  return h("div", {},
+  const canDeleteBundle = can("admin") && vaults.find((x) => x.id === vid)?.can_delete_bundles && !isProdEnv(env);
+  const page = h("div", {},
     crumbs({ label: "Vaults", href: "#/" }, { label: vid, href: `#/v/${enc(vid)}` }, { label: bundle }),
     h("div", { class: "page-head" }, envBadge(env), h("h2", {}, h("code", {}, bundle))),
     h("div", { class: "meta" }, h("span", { class: "pill primary" }, `version ${b.version}`), h("span", { class: "pill" }, `${b.keys.length} keys`),
       h("span", { class: "pill warn" }, icon("lock"), "values hidden")),
     h("div", { class: "toolbar" }, filter, h("span", { class: "spacer" }),
       h("a", { href: `#/v/${enc(vid)}/b/${enc(bundle)}/versions` }, btn({ class: "secondary" }, "history", "Versions")),
-      can("editor") ? btn({ onclick: () => setValue(null, "create") }, "plus", "Add key") : ""),
+      can("editor") ? btn({ onclick: () => setValue(null, "create") }, "plus", "Add key") : "",
+      canDeleteBundle ? btn({ class: "ghost danger", onclick: () => deleteBundleFlow(vid, bundle, () => (location.hash = `#/v/${enc(vid)}`)) }, "trash", "Delete bundle") : ""),
     list);
+  if (q.get("add") === "1" && can("editor")) {
+    history.replaceState(null, "", `#/v/${enc(vid)}/b/${enc(bundle)}`);
+    setTimeout(() => setValue(null, "create"), 0);
+  }
+  return page;
 }
 
 async function viewVersions(vid, bundle) {
@@ -420,7 +491,7 @@ async function viewAudit() {
 }
 
 async function viewSettings() {
-  const s = await api("GET", "/api/settings/branding");
+  const [s, gone] = await Promise.all([api("GET", "/api/settings/branding"), api("GET", "/api/deleted-bundles")]);
   let file = null, remove = false, preview = s.logo;
   const name = h("input", { class: "full", value: s.org_name || "", maxlength: "80", placeholder: "e.g. Acme Corp", autocomplete: "off" });
   const fileIn = h("input", { type: "file", accept: "image/png,image/jpeg,image/webp", class: "file-in" });
@@ -471,7 +542,27 @@ async function viewSettings() {
         h("div", { class: "form-foot" },
           s.updated_by ? h("span", { class: "muted" }, `Last changed by ${s.updated_by} · ${ago(s.updated_at)}`) : h("span"),
           save)),
-      h("div", {}, h("h3", { class: "preview-title" }, "Sign-in page preview"), h("div", { class: "preview-wrap" }, card))));
+      h("div", {}, h("h3", { class: "preview-title" }, "Sign-in page preview"), h("div", { class: "preview-wrap" }, card))),
+    deletedBundles(gone));
+}
+
+function deletedBundles(rows) {
+  const restore = (r) => modal(`Restore ${r.bundle}?`, [
+      { node: h("p", {}, `The bundle is created again in vault ${r.vault} with the ${r.key_count} keys it had when it was deleted (from version ${r.from_version}).`) },
+      { name: "confirm", label: "Type the full bundle name to confirm", placeholder: r.bundle }], "Restore bundle", async (v) => {
+      const x = await api("POST", `/api/deleted-bundles/${enc(r.id)}/restore`, { confirm: v.confirm.trim() });
+      closeModal(); toast(`Restored ${r.bundle} as version ${x.version}.`); route();
+    });
+  return h("div", { class: "card deleted" }, h("h3", {}, "Deleted bundles"),
+    h("p", { class: "muted" }, "Bundles deleted from this console. Each keeps an encrypted copy of its last version that an admin can restore."),
+    rows.length ? h("table", {}, h("tr", {}, ["Bundle", "Vault", "Keys", "Deleted", "Reason", "Status", ""].map((t) => h("th", {}, t))),
+      rows.map((r) => h("tr", {},
+        h("td", {}, envBadge(envOf(r.bundle)), " ", h("code", {}, r.bundle)), h("td", {}, r.vault), h("td", {}, String(r.key_count)),
+        h("td", { title: fmt(r.deleted_at) }, `${ago(r.deleted_at)} · ${r.deleted_by}`), h("td", { class: "muted" }, r.reason || ""),
+        h("td", { title: r.restored_at ? `${fmt(r.restored_at)} · ${r.restored_by}` : false },
+          h("span", { class: "pill " + (r.status === "restored" ? "ok" : "err") }, r.status)),
+        h("td", { class: "row-actions" }, r.status === "deleted" ? btn({ class: "secondary sm", onclick: () => restore(r) }, "restore", "Restore") : ""))))
+      : empty("inbox", "No deleted bundles."));
 }
 
 async function viewUsers() {
@@ -524,7 +615,7 @@ async function route() {
     let node;
     if (p[0] === "login") node = await viewLogin(q);
     else if (p[0] === "v" && p[2] === "b" && p[4] === "versions") node = await viewVersions(p[1], p[3]);
-    else if (p[0] === "v" && p[2] === "b") node = await viewBundle(p[1], p[3]);
+    else if (p[0] === "v" && p[2] === "b") node = await viewBundle(p[1], p[3], q);
     else if (p[0] === "v") node = await viewBundles(p[1], q);
     else if (p[0] === "audit" && can("admin")) node = await viewAudit();
     else if (p[0] === "users" && can("admin")) node = await viewUsers();

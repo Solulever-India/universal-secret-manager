@@ -36,6 +36,7 @@ class Settings:
     session_key: str = field(repr=False, default="")
     google_client_secret: str = field(repr=False, default="")
     database_url: str = field(repr=False, default="")
+    backup_key: str = field(repr=False, default="")    # encrypts pre-delete bundle backups
 
 
 def load() -> Settings:
@@ -70,6 +71,7 @@ def load() -> Settings:
         raise SystemExit("config: auth.allowed_domains must list at least one Google Workspace domain")
     s.session_key = env_secret("USM_SESSION_KEY")
     s.database_url = env_secret("DATABASE_URL")
+    s.backup_key = env_secret("USM_BACKUP_KEY", required=False)
     if not dev:
         if not s.google_client_id:
             raise SystemExit("config: auth.google_client_id is required")

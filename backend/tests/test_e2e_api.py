@@ -193,13 +193,13 @@ def test_version_delete_rules(admin, users):
     assert '"delete_version"' in admin.get("/api/audit?limit=20").text
 
 
-def test_bundle_itself_cannot_be_deleted(admin):
+def test_bundle_delete_only_via_guarded_endpoint(admin):
     b = f"{V}/bundles/stg--api"
     for method in ("DELETE", "POST", "PUT"):
         r = admin.request(method, b)
         assert r.status_code in (404, 405), (method, r.status_code)
-    assert admin.post(f"{b}/delete", json={"confirm": "stg--api"}).status_code in (404, 405)
     assert admin.post(f"{b}/destroy", json={"confirm": "stg--api"}).status_code in (404, 405)
+    assert admin.post(f"{b}/delete", json={"confirm": "stg--api"}).status_code in (400, 422)   # reason required
     assert admin.get(b).status_code == 200
 
 
@@ -253,3 +253,35 @@ def test_branding(admin, users):
     assert anon.get("/api/me").json()["branding"] == {"org_name": None, "logo": None}
     assert anon.get("/api/branding/logo").status_code == 404
     assert any(a["action"] == "set_branding" for a in admin.get("/api/audit?limit=20").json())
+
+
+def test_bundle_delete_and_restore(admin, users):
+    editor, _ = users
+    body = {"confirm": "stg--web", "reason": "e2e test delete"}
+    assert next(v for v in admin.get("/api/vaults").json() if v["id"] == "test")["can_delete_bundles"] is True
+    assert editor.post(f"{V}/bundles/stg--web/delete", json=body).status_code == 403
+    no_csrf = client("admin@example.com"); del no_csrf.headers["x-csrf-token"]
+    assert no_csrf.post(f"{V}/bundles/stg--web/delete", json=body).status_code == 400
+    assert admin.post(f"{V}/bundles/stg--web/delete", json={**body, "confirm": "stg--we"}).status_code == 400
+    assert admin.post(f"{V}/bundles/stg--web/delete", json={**body, "reason": "x"}).status_code == 400
+    r = admin.post(f"{V}/bundles/prod--api/delete", json={"confirm": "prod--api", "reason": "must be blocked"})
+    assert r.status_code == 403 and "prod" in r.json()["error"]
+
+    r = admin.post(f"{V}/bundles/stg--web/delete", json=body)
+    assert r.status_code == 200, r.text
+    assert "stg--web" not in {b["name"] for b in admin.get(f"{V}/bundles").json()}
+    listing = admin.get("/api/deleted-bundles")
+    assert_no_values(listing.text, ["seed-value-gamma-789"])
+    row = next(d for d in listing.json() if d["bundle"] == "stg--web" and d["status"] == "deleted")
+    assert row["key_count"] == 1 and row["reason"] == "e2e test delete" and "payload" not in row
+    assert editor.get("/api/deleted-bundles").status_code == 403
+
+    assert admin.post(f"/api/deleted-bundles/{row['id']}/restore", json={"confirm": "wrong"}).status_code == 400
+    r = admin.post(f"/api/deleted-bundles/{row['id']}/restore", json={"confirm": "stg--web"})
+    assert r.status_code == 200, r.text
+    assert admin.get(f"{V}/bundles/stg--web").json()["keys"] == ["web-secret__KEY"]
+    v = admin.post(f"{V}/bundles/stg--web/keys/web-secret__KEY/reveal", json={"reason": "check restored value"}).json()["value"]
+    assert v == "seed-value-gamma-789"
+    assert admin.post(f"/api/deleted-bundles/{row['id']}/restore", json={"confirm": "stg--web"}).status_code == 404
+    actions = [a["action"] for a in admin.get("/api/audit?limit=30").json()]
+    assert "delete_bundle" in actions and "restore_bundle" in actions

@@ -62,8 +62,28 @@ def test_destroy_old_version_only(v):
     assert v.list_keys("stg--api") == (["app__A", "app__B"], "2")                   # current untouched
 
 
-def test_no_bundle_delete_in_interface(v):
-    assert not any(n for n in dir(v) if "bundle" in n and ("delete" in n or "destroy" in n))
+def test_bundle_delete_and_recreate(v):
+    data, ver = v.backup_copy("stg--api")
+    assert (data, ver) == ({"app__A": "1", "app__B": "2"}, "1")
+    v.delete_bundle("stg--api")
+    assert v.list_bundles() == []
+    with pytest.raises(ProviderError, match="not found"):
+        v.delete_bundle("stg--api")
+    assert v.create_bundle("stg--api", data) == "1"
+    assert v.list_keys("stg--api") == (["app__A", "app__B"], "1")
+    with pytest.raises(ProviderError, match="already exists"):
+        v.create_bundle("stg--api", data)
+
+
+def test_bundle_delete_refused_outside_filter_or_unsupported(v):
+    with pytest.raises(ProviderError, match="not a managed bundle"):
+        v.delete_bundle("plain-secret")
+    with pytest.raises(ProviderError, match="not a managed bundle"):
+        v.create_bundle("plain-secret", {"a": "b"})
+    v.can_delete_bundles = False
+    with pytest.raises(ProviderError, match="does not support"):
+        v.delete_bundle("stg--api")
+    assert v.list_keys("stg--api")[0] == ["app__A", "app__B"]
 
 
 def test_unmanaged_bundle_refused(v):

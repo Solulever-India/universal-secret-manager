@@ -144,10 +144,12 @@ button.rail-item.on { background: color-mix(in srgb, var(--env) 12%, transparent
 .bgroup h3 { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; }
 .gcount { font-size: 12px; color: var(--muted); letter-spacing: 0; }
 .brows { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 8px; }
-.brow { display: flex; align-items: center; gap: 12px; padding: 10px 12px; color: var(--text); background: var(--card);
+.brow { display: flex; align-items: center; gap: 4px; padding-right: 8px; color: var(--text); background: var(--card);
         border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow-sm); transition: border-color .12s, box-shadow .12s; }
 .brow:hover, .brow.sel { text-decoration: none; border-color: color-mix(in srgb, var(--env) 55%, var(--line));
                          box-shadow: 0 0 0 3px color-mix(in srgb, var(--env) 15%, transparent); }
+.blink { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; padding: 10px 0 10px 12px; color: inherit; border-radius: 12px; }
+.blink:hover { text-decoration: none; }
 .bicon { width: 34px; height: 34px; flex: none; border-radius: 10px; display: grid; place-items: center; color: var(--env);
          background: color-mix(in srgb, var(--env) 12%, transparent); }
 .bmain { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
@@ -172,17 +174,33 @@ button.rail-item.on { background: color-mix(in srgb, var(--env) 12%, transparent
 .tile .sub { color: var(--muted); font-size: 12px; }
 
 /* secrets grouped as cards */
-.secret { padding: 0; overflow: hidden; }
-.secret-head { display: flex; align-items: center; gap: 10px; padding: 12px 16px; background: var(--soft); border-bottom: 1px solid var(--line); }
+.secret { padding: 0; }
+.secret-head { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-radius: var(--radius) var(--radius) 0 0; background: var(--soft); border-bottom: 1px solid var(--line); }
 .secret-head .i { color: var(--accent); }
 .secret-head code { font-weight: 600; }
 .secret-head .count { margin-left: auto; }
 .krow { display: flex; align-items: center; gap: 12px; padding: 10px 16px; border-bottom: 1px solid var(--line); transition: background .1s; }
-.krow:last-child { border-bottom: 0; }
+.krow:last-child { border-bottom: 0; border-radius: 0 0 var(--radius) var(--radius); }
 .krow:hover { background: color-mix(in srgb, var(--primary-soft) 55%, transparent); }
 .krow .kname { flex: 1; min-width: 0; }
 .krow .dots { color: var(--muted); letter-spacing: 2px; opacity: .7; }
-.krow .acts { display: flex; gap: 4px; }
+
+/* edit-icon action menu */
+.menu { position: relative; flex: none; }
+button.icon-btn { width: 32px; height: 32px; padding: 0; color: var(--muted); background: transparent; box-shadow: none; border-radius: 9px; }
+button.icon-btn:hover, button.icon-btn[aria-expanded="true"] { color: var(--primary); background: var(--primary-soft); }
+.menu-pop { position: absolute; right: 0; top: calc(100% + 6px); z-index: 30; min-width: 190px; padding: 6px; background: var(--card);
+            border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow-lg); display: flex; flex-direction: column; gap: 2px; }
+.menu-pop.up { top: auto; bottom: calc(100% + 6px); }
+.menu-item, button.menu-item { display: flex; align-items: center; justify-content: flex-start; gap: 10px; width: 100%; padding: 8px 10px;
+             border-radius: 8px; font-size: 14px; font-weight: 500; color: var(--text); background: transparent; box-shadow: none; text-align: left; }
+.menu-item .i { width: 16px; height: 16px; color: var(--muted); }
+.menu-item:hover, .menu-item:focus-visible { background: var(--soft); text-decoration: none; outline: none; }
+.menu-item.danger, .menu-item.danger .i { color: var(--danger); }
+button.menu-item.danger { background: transparent; }
+.menu-item.danger:hover, .menu-item.danger:focus-visible, button.menu-item.danger:hover { background: var(--danger-soft); }
+.card.deleted { margin-top: 22px; }
+.card.deleted h3 { margin-top: 0; }
 
 /* tables */
 table { width: 100%; border-collapse: collapse; }
@@ -354,7 +372,6 @@ button.gbtn svg { width: 20px; height: 20px; }
   .toolbar .search { flex-basis: 100%; max-width: none; }
   button { padding: 10px 14px; }
   input, textarea, select { font-size: 16px; }
-  .krow { flex-wrap: wrap; } .krow .acts { width: 100%; justify-content: flex-end; }
   table, tbody, tr, td { display: block; width: 100%; }
   tr:first-child:has(th) { display: none; }
   tr { border-bottom: 1px solid var(--line); padding: 8px 4px; }

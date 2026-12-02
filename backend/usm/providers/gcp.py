@@ -13,6 +13,7 @@ from .base import Bundle, ProviderError, VaultProvider, Version, parse_bundle
 class GCPSecretManager(VaultProvider):
     kind = "gcp"
     can_destroy_versions = True
+    can_delete_bundles = True
 
     def __init__(self, cfg: dict):
         super().__init__(cfg)
@@ -85,3 +86,27 @@ class GCPSecretManager(VaultProvider):
             raise ProviderError("not allowed: the vault account needs roles/secretmanager.secretVersionManager")
         except gexc.GoogleAPICallError as e:
             raise ProviderError(f"GCP: {e.message}")
+
+    def _delete(self, bundle: str) -> None:
+        # needs secretmanager.secrets.delete on the vault account
+        try:
+            self.client.delete_secret(request={"name": self._name(bundle)})
+        except gexc.NotFound:
+            raise ProviderError(f"{bundle} not found")
+        except gexc.PermissionDenied:
+            raise ProviderError("not allowed: the vault account needs the permission secretmanager.secrets.delete")
+        except gexc.GoogleAPICallError as e:
+            raise ProviderError(f"GCP: {e.message}")
+
+    def _create(self, bundle: str, data: dict) -> str:
+        # needs secretmanager.secrets.create on the vault account
+        try:
+            self.client.create_secret(request={"parent": self.parent, "secret_id": bundle,
+                                               "secret": {"replication": {"automatic": {}}}})
+        except gexc.AlreadyExists:
+            raise ProviderError(f"{bundle} already exists")
+        except gexc.PermissionDenied:
+            raise ProviderError("not allowed: the vault account needs the permission secretmanager.secrets.create")
+        except gexc.GoogleAPICallError as e:
+            raise ProviderError(f"GCP: {e.message}")
+        return self._write(bundle, data)
