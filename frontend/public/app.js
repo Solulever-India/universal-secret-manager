@@ -909,9 +909,10 @@ async function loadVaultSwitch() {
   let vaults = [];
   try { vaults = await api("GET", "/api/vaults"); } catch { return; }
   if (vaults.length < 2) return;
-  vs.replaceChildren(h("option", { value: "" }, "All vaults"),
+  vs.replaceChildren(h("option", { value: "", disabled: true, hidden: true }, "Select vault"),
     ...vaults.map((v) => h("option", { value: v.id, disabled: v.kind === "error" ? "" : null }, v.kind === "error" ? `${v.label} (unavailable)` : v.label)));
   vs.hidden = false;
+  $("#banner").hidden = true;
 }
 
 $("#vault-switch").addEventListener("change", (e) => {
