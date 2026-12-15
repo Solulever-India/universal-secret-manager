@@ -27,7 +27,7 @@ class MemoryVault(VaultProvider):
         return "in-memory test vault"
 
     def list_bundles(self) -> list[Bundle]:
-        return [Bundle(name=n, updated=v[-1]["t"]) for n, v in sorted(self.store.items())
+        return [Bundle(name=n, updated=v[-1]["t"], created=v[0]["t"]) for n, v in sorted(self.store.items())
                 if not self.bundle_filter or self.bundle_filter in n]
 
     def _read(self, bundle: str, version: str = "latest") -> tuple[dict, str]:

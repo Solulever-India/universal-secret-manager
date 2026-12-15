@@ -23,7 +23,7 @@ class AzureKeyVault(VaultProvider):
         return f"Azure Key Vault {self.vault_url}"
 
     def list_bundles(self) -> list[Bundle]:
-        out = [Bundle(name=p.name, updated=p.updated_on) for p in self.client.list_properties_of_secrets()
+        out = [Bundle(name=p.name, updated=p.updated_on, created=p.created_on) for p in self.client.list_properties_of_secrets()
                if not self.bundle_filter or self.bundle_filter in p.name]
         return sorted(out, key=lambda b: b.name)
 

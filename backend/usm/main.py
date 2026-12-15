@@ -218,7 +218,13 @@ async def list_vaults(user: User = Depends(needs("viewer"))):
 
 @app.get("/api/vaults/{vid}/bundles")
 async def list_bundles(vid: str, user: User = Depends(needs("viewer"))):
-    return [{"name": b.name, "updated": b.updated} for b in provider_call(vault(vid).list_bundles)]
+    return [{"name": b.name, "updated": b.updated, "created": b.created} for b in provider_call(vault(vid).list_bundles)]
+
+
+@app.get("/api/vaults/{vid}/bundle-times")
+def bundle_times(vid: str, user: User = Depends(needs("viewer"))):
+    """{bundle: last change}. Plain def: runs in the threadpool, a slow vault does not block other requests."""
+    return provider_call(vault(vid).bundle_times)
 
 
 @app.post("/api/vaults/{vid}/bundles")
@@ -256,6 +262,14 @@ async def create_bundle(request: Request, vid: str, bundle: str = Form(...), key
 async def get_bundle(vid: str, bundle: str, user: User = Depends(needs("viewer"))):
     keys, ver = provider_call(vault(vid).list_keys, bundle)
     return {"bundle": bundle, "version": ver, "keys": keys}
+
+
+@app.get("/api/vaults/{vid}/bundles/{bundle}/key-times")
+def key_times(vid: str, bundle: str, user: User = Depends(needs("viewer"))):
+    """When each key was added (created) and its value last changed (modified), from the version history.
+    *_exact=false: on or before that time."""
+    ver, times = provider_call(vault(vid).key_times, bundle)
+    return {"version": ver, "keys": times}
 
 
 @app.put("/api/vaults/{vid}/bundles/{bundle}/keys/{key}")

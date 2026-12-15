@@ -26,7 +26,7 @@ class AWSSecretsManager(VaultProvider):
         for page in self.client.get_paginator("list_secrets").paginate():
             for s in page["SecretList"]:
                 if not self.bundle_filter or self.bundle_filter in s["Name"]:
-                    out.append(Bundle(name=s["Name"], updated=s.get("LastChangedDate")))
+                    out.append(Bundle(name=s["Name"], updated=s.get("LastChangedDate"), created=s.get("CreatedDate")))
         return sorted(out, key=lambda b: b.name)
 
     def _read(self, bundle: str, version: str = "latest") -> tuple[dict, str]:

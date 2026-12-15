@@ -31,6 +31,7 @@ const ICONS = {
   lock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
   vault: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
   list: '<path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1"/><circle cx="4.5" cy="12" r="1"/><circle cx="4.5" cy="18" r="1"/>',
+  grid: '<rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/>',
   users: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 14.5a6.5 6.5 0 0 1 3.5 5.5"/>',
   logout: '<path d="M9 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h3"/><path d="M16 17l5-5-5-5M21 12H9"/>',
   box: '<path d="M21 8l-9-5-9 5 9 5 9-5z"/><path d="M3 8v8l9 5 9-5V8"/><path d="M12 13v8"/>',
@@ -76,12 +77,56 @@ const ago = (d) => {
   const s = (Date.now() - new Date(d)) / 1000;
   return s < 60 ? "just now" : s < 3600 ? `${Math.floor(s / 60)} min ago` : s < 86400 ? `${Math.floor(s / 3600)} h ago` : fmt(d);
 };
+// Compact "time since" for list rows; the full date goes in the title.
+const rel = (d) => {
+  if (!d) return "";
+  const s = Math.max(0, (Date.now() - new Date(d)) / 1000);
+  return s < 60 ? "just now" : s < 3600 ? `${Math.floor(s / 60)} min ago` : s < 86400 ? `${Math.floor(s / 3600)} h ago`
+    : s < 30 * 86400 ? `${Math.floor(s / 86400)} d ago` : s < 365 * 86400 ? `${Math.floor(s / (30 * 86400))} mo ago` : `${Math.floor(s / (365 * 86400))} y ago`;
+};
+const ms = (d) => (d ? Date.parse(d) : null);
+const fmtDate = (d) => new Date(d).toLocaleString([], { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+// Time cell: "3 h ago" (+ the date when detail). d undefined = still loading, null = unknown, exact=false = on or before.
+function timeCell(cls, label, d, exact = true, detail = false) {
+  if (d === undefined) return h("span", { class: `tcell ${cls} muted` }, "…");
+  if (!d) return h("span", { class: `tcell ${cls} muted`, title: `${label}: unknown` }, "—");
+  return h("span", { class: `tcell ${cls}`, title: `${label} ${exact ? "" : "on or before "}${fmt(d)}` },
+    h("span", {}, `${exact ? "" : "≥ "}${rel(d)}`), detail ? h("small", {}, fmtDate(d)) : "");
+}
+
+// Sortable column headers: click a column to sort by it, click it again to reverse. Remembered per list.
+const DATE_COLS = ["created", "modified"];
+function sortState(storeKey, keys, def = { key: "modified", dir: "desc" }) {
+  let saved = "";
+  try { saved = localStorage.getItem(storeKey) || ""; } catch { /* storage blocked: default */ }
+  const [key, dir] = saved.split(":");
+  const st = keys.includes(key) ? { key, dir: dir === "asc" || dir === "desc" ? dir : DATE_COLS.includes(key) ? "desc" : "asc" } : { ...def };
+  st.save = () => { try { localStorage.setItem(storeKey, `${st.key}:${st.dir}`); } catch { /* not remembered */ } };
+  return st;
+}
+function sortHead(st, key, label, onChange) {
+  const on = st.key === key;
+  return h("button", { type: "button", class: "sorth" + (on ? " on" : ""), "data-sort": key, title: `Sort by ${label.toLowerCase()}`,
+    "aria-label": `${label}${on ? `, sorted ${st.dir === "asc" ? "ascending" : "descending"}` : ""}`,
+    onclick: () => {
+      if (on) st.dir = st.dir === "asc" ? "desc" : "asc";
+      else { st.key = key; st.dir = DATE_COLS.includes(key) ? "desc" : "asc"; }    // dates: newest first; text: A-Z
+      st.save(); onChange();
+    } }, label, h("span", { class: "arr", "aria-hidden": "true" }, on ? (st.dir === "asc" ? "▲" : "▼") : "↕"));
+}
+// Comparator for a sort state. get(item, key) -> string | number | null. Unknown dates always last; ties by name.
+const cmpBy = (st, get, nameOf) => (a, b) => {
+  const x = get(a, st.key), y = get(b, st.key);
+  const tie = nameOf(a).localeCompare(nameOf(b));
+  if (x == null || y == null) return x == null && y == null ? tie : x == null ? 1 : -1;
+  const c = typeof x === "string" ? x.localeCompare(y) : x - y;
+  return (st.dir === "asc" ? c : -c) || tie;
+};
 const enc = encodeURIComponent;
 const can = (role) => ME && ROLES.indexOf(ME.role) >= ROLES.indexOf(role);
 const envOf = (bundle) => (bundle.includes("--") ? bundle.split("--")[0] : "other");
 const groupOf = (bundle) => (bundle.includes("--") ? bundle.slice(bundle.indexOf("--") + 2) : bundle);
 function envClass(env) {
-  if (/(^|[-_])prod(uction)?$/i.test(env)) return "c-prod";
   let n = 0; for (const c of env) n = (n * 31 + c.charCodeAt(0)) >>> 0;
   return "c" + (n % 8);
 }
@@ -301,8 +346,18 @@ async function viewBundles(vid, q) {
   const head = h("div", { class: "list-head" });
   const list = h("div", { class: "blist" });
 
+  // Sort (column headers with arrows) and view (cards | list with details), both remembered.
+  const st = sortState("usm:sort:bundles", ["name", "env", "created", "modified"]);
+  const viewKey = "usm:view:bundles";
+  let mode = "grid";
+  try { mode = localStorage.getItem(viewKey) === "list" ? "list" : "grid"; } catch { /* storage blocked: cards */ }
+  let timesPending = bundles.some((b) => !b.updated);                 // GCP: last-modified arrives a moment later
+  const rerender = () => { sel = 0; render(); };
+  const get = (b, k) => (k === "name" ? groupOf(b.name) : k === "env" ? envOf(b.name) : ms(k === "created" ? b.created : b.updated));
+  const cmp = () => cmpBy(st, get, (b) => b.name);
+  const modOf = (b) => (timesPending && !b.updated ? undefined : b.updated);
   const terms = () => search.value.toLowerCase().split(/\s+/).filter(Boolean);
-  const hits = (e, t) => envs[e].filter((b) => t.every((x) => b.name.toLowerCase().includes(x)));
+  const hits = (e, t) => envs[e].filter((b) => t.every((x) => b.name.toLowerCase().includes(x))).sort(cmp());
   const choose = (e) => {
     active = e; sel = 0;
     try { localStorage.setItem(storeKey, e); } catch { /* storage blocked: selection just isn't remembered */ }
@@ -312,18 +367,20 @@ async function viewBundles(vid, q) {
   const railItem = (e, label, n) => h("button", { type: "button", "aria-current": active === e ? "true" : false,
     class: `rail-item ${e ? envClass(e) : "all"}` + (active === e ? " on" : "") + (n ? "" : " zero"), onclick: () => choose(e) },
     h("span", { class: "dot" }), h("span", { class: "lbl" }, label), h("span", { class: "n" }, String(n)));
-  const row = (e, b) => {
+  const row = (e, b, line) => {
     const g = groupOf(b.name), parts = g.split("-");
     const cut = parts.findIndex((_, i) => i > 0 && envs[e].some((x) => groupOf(x.name) === parts.slice(0, i).join("-")));
     const base = cut > 0 ? parts.slice(0, cut).join("-") : g;
     const tags = base === g ? [] : g.slice(base.length + 1).split("-");
     const href = `#/v/${enc(vid)}/b/${enc(b.name)}`;
-    return h("div", { class: `brow ${envClass(e)}` },
-      h("a", { class: "blink", href },
-        h("span", { class: "bicon" }, icon(/(^|-)certs?$/.test(g) ? "shield" : "box")),
-        h("span", { class: "bmain" }, h("span", { class: "bname" }, base, ...tags.map((t) => h("span", { class: "tag" }, t))),
-          h("code", { class: "bfull" }, b.name)),
-        h("span", { class: "chev" }, icon("chevron"))),
+    const ident = [h("span", { class: "bicon" }, icon(/(^|-)certs?$/.test(g) ? "shield" : "box")),
+      h("span", { class: "bmain" }, h("span", { class: "bname" }, base, ...tags.map((t) => h("span", { class: "tag" }, t))),
+        h("code", { class: "bfull" }, b.name))];
+    return h("div", { class: `brow ${envClass(e)}` + (line ? " line" : "") },
+      line ? h("a", { class: "blink", href }, h("span", { class: "bcell" }, ...ident), h("span", { class: "ecell" }, envBadge(e)),
+          timeCell("bcrt", "Created", b.created, true, true), timeCell("bmod", "Last modified", modOf(b), true, true))
+        : h("a", { class: "blink", href, title: b.created ? `Created ${fmt(b.created)}` : false }, ...ident,
+          timeCell("bmod", "Last modified", modOf(b)), h("span", { class: "chev" }, icon("chevron"))),
       menu(`Actions for ${b.name}`, [
         { label: "Open", icon: "box", href },
         can("editor") && { label: "Add key", icon: "plus", href: `${href}?add=1` },
@@ -332,6 +389,9 @@ async function viewBundles(vid, q) {
           onclick: () => deleteBundleFlow(vid, b.name, route) }]));
   };
   const highlight = () => rows.forEach((r, i) => r.classList.toggle("sel", i === sel && document.activeElement === search));
+  const viewBtn = (m, ic, label) => h("button", { type: "button", class: "icon-btn" + (mode === m ? " on" : ""), title: label,
+    "aria-label": label, "aria-pressed": String(mode === m), "data-view": m,
+    onclick: () => { mode = m; try { localStorage.setItem(viewKey, m); } catch { /* not remembered */ } rerender(); } }, icon(ic));
 
   const render = () => {
     const t = terms();
@@ -340,9 +400,20 @@ async function viewBundles(vid, q) {
       ...envNames.map((e) => railItem(e, e, hits(e, t).length)));
     const groups = (active ? [active] : envNames).map((e) => [e, hits(e, t)]).filter(([, bs]) => bs.length);
     rows = [];
-    list.replaceChildren(...groups.map(([e, bs]) => h("section", { class: "bgroup" },
-      active ? "" : h("h3", {}, envBadge(e), h("span", { class: "gcount" }, String(bs.length))),
-      h("div", { class: "brows" }, bs.map((b) => { const r = row(e, b); rows.push(r); return r; })))));
+    const keep = (r) => (rows.push(r), r);
+    if (mode === "list") {                                             // one table, sorted across environments
+      const all = groups.flatMap(([e, bs]) => bs.map((b) => [e, b])).sort(([, a], [, b]) => cmp()(a, b));
+      list.replaceChildren(...(all.length ? [h("div", { class: "btable" },
+        h("div", { class: "bhead" }, sortHead(st, "name", "Name", rerender), sortHead(st, "env", "Environment", rerender),
+          sortHead(st, "created", "Created", rerender), sortHead(st, "modified", "Last modified", rerender), h("span")),
+        all.map(([e, b]) => keep(row(e, b, true))))] : []));
+    } else {                                                           // cards grouped by environment
+      groups.sort(([ea, a], [eb, b]) => (st.key === "name" || st.key === "env" ? (st.key === "env" && st.dir === "desc" ? eb.localeCompare(ea) : ea.localeCompare(eb))
+        : cmp()(a[0], b[0])));                                         // dates: the env with the newest (or oldest) bundle first
+      list.replaceChildren(...groups.map(([e, bs]) => h("section", { class: "bgroup" },
+        active ? "" : h("h3", {}, envBadge(e), h("span", { class: "gcount" }, String(bs.length))),
+        h("div", { class: "brows" }, bs.map((b) => keep(row(e, b, false)))))));
+    }
     if (!groups.length) {
       const box = empty("search", t.length ? `No bundles match "${search.value.trim()}"${active ? ` in ${active}` : ""}.` : "No bundles here.");
       if (!t.length && canCreate) box.append(newBtn(""));
@@ -351,7 +422,10 @@ async function viewBundles(vid, q) {
     }
     head.replaceChildren(active ? envBadge(active) : h("b", {}, "All environments"),
       h("span", { class: "muted" }, `${rows.length} bundle${rows.length === 1 ? "" : "s"}${t.length ? " match" : ""}`),
-      canDeleteEnv(active) ? h("span", { class: "spacer" }) : "",
+      h("span", { class: "spacer" }),
+      mode === "grid" ? h("span", { class: "sorts" }, sortHead(st, "name", "Name", rerender), sortHead(st, "created", "Created", rerender),
+        sortHead(st, "modified", "Last modified", rerender)) : "",
+      h("span", { class: "seg", role: "group", "aria-label": "View" }, viewBtn("grid", "grid", "Cards"), viewBtn("list", "list", "List with details")),
       canDeleteEnv(active) ? btn({ class: "ghost danger sm", onclick: () => deleteEnv(active) }, "trash", "Delete environment") : "");
     sel = Math.max(0, Math.min(sel, rows.length - 1));
     highlight();
@@ -372,6 +446,14 @@ async function viewBundles(vid, q) {
     }
   });
   render();
+  // Some vaults (GCP) list bundles without a time: fetch them after the page is shown, then re-sort.
+  if (timesPending) {
+    api("GET", `/api/vaults/${enc(vid)}/bundle-times`).then((times) => {
+      if (!list.isConnected) return;                                  // user already left the page
+      for (const b of bundles) b.updated = times[b.name] ?? b.updated;
+      timesPending = false; render();
+    }).catch((x) => { timesPending = false; render(); toast(`Last-modified times not available: ${x.message}`, true); });
+  }
 
   return h("div", {},
     crumbs({ label: "Vaults", href: "#/" }, { label: v?.label || vid }),
@@ -534,27 +616,52 @@ async function viewBundle(vid, bundle, q) {
 
   const filter = searchBox("Filter keys…");
   const list = h("div");
+  let times = null;                                    // {key: {created, created_exact, modified, modified_exact}} once loaded
+  const tOf = (k, col) => (times ? times[k]?.[col] ?? null : undefined);
+  const exactOf = (k, col) => times?.[k]?.[`${col}_exact`] !== false;
+  const st = sortState("usm:sort:keys", ["name", "created", "modified"]);
+  const get = ([full], k) => (k === "name" ? full : ms(tOf(full, k)));
   const render = () => {
     const f = filter.value.toLowerCase(), groups = {};
     for (const k of b.keys.filter((k) => k.toLowerCase().includes(f))) {
       const i = k.indexOf("__"), [sec, name] = i > 0 ? [k.slice(0, i), k.slice(i + 2)] : ["", k];
       (groups[sec] ||= []).push([k, name]);
     }
-    list.replaceChildren(...Object.entries(groups).map(([sec, ks]) => h("div", { class: "card secret" },
-      h("div", { class: "secret-head" }, icon("key"), h("code", {}, groupLabel(sec)), h("span", { class: "pill count" }, `${ks.length} key${ks.length > 1 ? "s" : ""}`),
-        menu(`Actions for group ${groupLabel(sec)}`, [
-          ME.can_reveal && { label: "View values", icon: "eye", onclick: () => revealGroupFlow(vid, bundle, sec) },
-          can("editor") && { label: "Edit values", icon: "edit", onclick: () => editGroupFlow(vid, bundle, sec, b) },
-          can("admin") && { label: "Delete group", icon: "trash", danger: true, onclick: () => deleteGroupFlow(vid, bundle, sec, ks.length, b) }])),
-      ks.map(([full, name]) => h("div", { class: "krow" },
-        h("div", { class: "kname" }, h("code", { title: full }, name)), h("span", { class: "dots" }, "••••••••"),
-        h("div", { class: "acts" },
-          ME.can_reveal ? btn({ class: "ghost sm", onclick: () => revealFlow(vid, bundle, full) }, "eye", "View") : "",
-          can("editor") ? btn({ class: "ghost sm", onclick: () => setValue(full, "update") }, "edit", "Update") : "",
-          can("admin") ? btn({ class: "ghost danger sm", onclick: () => del(full) }, "trash", "Delete") : ""))))));
+    const cmp = cmpBy(st, get, ([full]) => full);
+    const entries = Object.entries(groups);
+    for (const [, ks] of entries) ks.sort(cmp);
+    entries.sort(([ga, a], [gb, b2]) => (st.key === "name" ? (st.dir === "asc" ? ga.localeCompare(gb) : gb.localeCompare(ga))
+      : cmp(a[0], b2[0])));                                            // dates: the group whose first key comes first
+    list.replaceChildren(...(entries.length ? [h("div", { class: "card ktable" },
+      h("div", { class: "khead" }, sortHead(st, "name", "Name", render), sortHead(st, "created", "Created", render),
+        sortHead(st, "modified", "Last modified", render), h("span"), h("span")),
+      entries.flatMap(([sec, ks]) => [
+        h("div", { class: "secret-head" }, icon("key"), h("code", {}, groupLabel(sec)), h("span", { class: "pill count" }, `${ks.length} key${ks.length > 1 ? "s" : ""}`),
+          menu(`Actions for group ${groupLabel(sec)}`, [
+            ME.can_reveal && { label: "View values", icon: "eye", onclick: () => revealGroupFlow(vid, bundle, sec) },
+            can("editor") && { label: "Edit values", icon: "edit", onclick: () => editGroupFlow(vid, bundle, sec, b) },
+            can("admin") && { label: "Delete group", icon: "trash", danger: true, onclick: () => deleteGroupFlow(vid, bundle, sec, ks.length, b) }])),
+        ...ks.map(([full, name]) => h("div", { class: "krow" },
+          h("div", { class: "kname" }, h("code", { title: full }, name)),
+          timeCell("kcrt", "Created", tOf(full, "created"), exactOf(full, "created")),
+          timeCell("kmod", "Last modified", tOf(full, "modified"), exactOf(full, "modified")),
+          h("span", { class: "dots" }, "••••••••"),
+          h("div", { class: "acts" },
+            ME.can_reveal ? btn({ class: "ghost sm", onclick: () => revealFlow(vid, bundle, full) }, "eye", "View") : "",
+            can("editor") ? btn({ class: "ghost sm", onclick: () => setValue(full, "update") }, "edit", "Update") : "",
+            can("admin") ? btn({ class: "ghost danger sm", onclick: () => del(full) }, "trash", "Delete") : "")))]))] : []));
     if (!list.children.length) list.append(empty(b.keys.length ? "search" : "inbox", b.keys.length ? "No keys match." : "This bundle has no keys yet."));
   };
   filter.addEventListener("input", render); render();
+  // Key times come from the version history (slower on a first visit): load them after the page is shown.
+  if (b.keys.length) {
+    api("GET", `${base}/key-times`).then((r) => {
+      if (!list.isConnected) return;                                  // user already left the page
+      if (r.version !== b.version) { times = {}; toast("This bundle changed meanwhile - reload to see its key dates.", true); }
+      else times = r.keys;
+      render();
+    }).catch((x) => { times = {}; render(); toast(`Key dates not available: ${x.message}`, true); });
+  }
 
   const delMode = vaults.find((x) => x.id === vid)?.bundle_delete;
   const canDeleteBundle = can("admin") && !isProdEnv(env) && (delMode === "full" || (delMode === "empty" && !b.keys.length));
@@ -755,6 +862,8 @@ async function route() {
   if (!ME.user && p[0] !== "login") { location.hash = "#/login"; return; }
   document.body.classList.toggle("login-page", p[0] === "login");
   $("#top").hidden = !ME.user;
+  const vs = $("#vault-switch");
+  if (!vs.hidden) vs.value = p[0] === "v" && [...vs.options].some((o) => o.value === p[1]) ? p[1] : "";
   const section = ["audit", "users", "settings"].includes(p[0]) ? p[0] : "vaults";
   document.querySelectorAll("[data-nav]").forEach((a) => a.classList.toggle("active", a.dataset.nav === section));
   view.replaceChildren(h("div", { class: "loading" }, h("div", { class: "spinner" })));
@@ -788,9 +897,26 @@ async function boot() {
   $("#role").textContent = ME.role || "";
   $("#avatar").textContent = initials(ME.user);
   document.querySelectorAll("[data-role]").forEach((a) => (a.hidden = !can(a.dataset.role)));
+  await loadVaultSwitch();
   if (ME.user && location.hash.startsWith("#/login")) location.hash = "#/";
   route();
 }
+
+async function loadVaultSwitch() {
+  const vs = $("#vault-switch");
+  vs.hidden = true;
+  if (!ME.user) return;
+  let vaults = [];
+  try { vaults = await api("GET", "/api/vaults"); } catch { return; }
+  if (vaults.length < 2) return;
+  vs.replaceChildren(h("option", { value: "" }, "All vaults"),
+    ...vaults.map((v) => h("option", { value: v.id, disabled: v.kind === "error" ? "" : null }, v.kind === "error" ? `${v.label} (unavailable)` : v.label)));
+  vs.hidden = false;
+}
+
+$("#vault-switch").addEventListener("change", (e) => {
+  location.hash = e.target.value ? `#/v/${enc(e.target.value)}` : "#/";
+});
 
 document.addEventListener("keydown", (e) => {
   if (e.key === "/" && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName) && !$("#dlg").open) {

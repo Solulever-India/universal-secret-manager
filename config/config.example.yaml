@@ -29,6 +29,18 @@ vaults:
   #   provider: aws
   #   aws: { region: eu-west-1, bundle_filter: "--" }
 
+  # - id: customer-openbao
+  #   label: Customer (OpenBao)
+  #   provider: openbao
+  #   openbao:
+  #     address: https://openbao.example.internal:8200
+  #     mount: secret
+  #     auth: approle
+  #     role_id_file: /run/secrets/openbao_role_id
+  #     secret_id_file: /run/secrets/openbao_secret_id
+  #     ca_file: /run/secrets/openbao_ca.crt
+  #     bundle_filter: "--"
+
 limits:
   max_value_bytes: 65536
 

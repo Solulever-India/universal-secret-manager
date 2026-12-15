@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 
 from google.api_core import exceptions as gexc
 from google.cloud import secretmanager
 from google.oauth2 import service_account
 
-from .base import Bundle, ProviderError, VaultProvider, Version, parse_bundle
+from .base import READ_THREADS, Bundle, ProviderError, VaultProvider, Version, log, parse_bundle
 
 
 class GCPSecretManager(VaultProvider):
@@ -46,10 +47,26 @@ class GCPSecretManager(VaultProvider):
                 name = s.name.rsplit("/", 1)[-1]
                 if self.bundle_filter and self.bundle_filter not in name:
                     continue
-                out.append(Bundle(name=name, updated=None))
+                out.append(Bundle(name=name, updated=None, created=s.create_time))
             return sorted(out, key=lambda b: b.name)
         except gexc.GoogleAPICallError as e:
             raise ProviderError(f"GCP: {e.message}")
+
+    def bundle_times(self) -> dict:
+        """list_secrets has no update time: take the newest version's create_time, one call per bundle in parallel."""
+        names = [b.name for b in self.list_bundles()]
+
+        def newest(name: str):
+            try:
+                return max((v.create_time for v in self.client.list_secret_versions(request={"parent": self._name(name)})),
+                           default=None)
+            except gexc.GoogleAPICallError as e:
+                log.warning("bundle times: %s: %s", name, e.message)
+                return None
+        if not names:
+            return {}
+        with ThreadPoolExecutor(min(READ_THREADS, len(names))) as ex:
+            return dict(zip(names, ex.map(newest, names)))
 
     def _read(self, bundle: str, version: str = "latest") -> tuple[dict, str]:
         try:

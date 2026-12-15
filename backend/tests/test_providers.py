@@ -111,3 +111,75 @@ def test_bundle_delete_refused_outside_filter_or_unsupported(v):
 def test_unmanaged_bundle_refused(v):
     with pytest.raises(ProviderError):
         v.list_keys("not-managed")
+
+
+def _created(v, bundle):
+    return {x.id: x.created for x in v.versions(bundle)}
+
+
+def kt(mod, crt, mod_exact=True, crt_exact=True):
+    return {"modified": mod, "modified_exact": mod_exact, "created": crt, "created_exact": crt_exact}
+
+
+def test_key_times_from_history(v):
+    v.set_key("stg--api", "app__A", "x", must_exist=True, expect_version=None)        # v2: A changed
+    v.set_key("stg--api", "app__N", "n", must_exist=False, expect_version=None)       # v3: N added
+    v.delete_key("stg--api", "app__N", expect_version=None)                           # v4: N removed
+    v.set_key("stg--api", "app__N", "n", must_exist=False, expect_version=None)       # v5: N back, same value
+    t = _created(v, "stg--api")
+    ver, times = v.key_times("stg--api")
+    assert ver == "5"
+    assert times == {"app__A": kt(t["2"], t["1"]), "app__B": kt(t["1"], t["1"]), "app__N": kt(t["5"], t["5"])}
+    assert "'x'" not in repr(times) and "'n'" not in repr(times)                      # names and times only
+
+
+def test_key_times_cache_reads_only_new_versions(v, monkeypatch):
+    v.set_key("stg--api", "app__A", "x", must_exist=True, expect_version=None)        # v2
+    v.key_times("stg--api")
+    reads = []
+    real = v._read
+    monkeypatch.setattr(v, "_read", lambda b, version="latest": (reads.append(version), real(b, version))[1])
+    v.key_times("stg--api")
+    assert reads == ["latest"]                                                         # same version: cache hit
+    v.set_key("stg--api", "app__B", "y", must_exist=True, expect_version=None)        # v3
+    v.set_key("stg--api", "app__C", "c", must_exist=False, expect_version=None)       # v4
+    reads.clear()
+    ver, times = v.key_times("stg--api")
+    t = _created(v, "stg--api")
+    assert reads == ["latest", "3"]                                                    # v2 and older came from the cache
+    assert times == {"app__A": kt(t["2"], t["1"]), "app__B": kt(t["3"], t["1"]), "app__C": kt(t["4"], t["4"])}
+
+
+def test_key_times_destroyed_version_is_inexact(v):
+    v.set_key("stg--api", "app__A", "x", must_exist=True, expect_version=None)        # v2
+    v.set_key("stg--api", "app__A", "z", must_exist=True, expect_version=None)        # v3
+    v.destroy_version("stg--api", "1")
+    t = _created(v, "stg--api")
+    _, times = v.key_times("stg--api")
+    assert times["app__A"] == kt(t["3"], t["2"], True, False)                          # created on or before v2
+    assert times["app__B"] == kt(t["2"], t["2"], False, False)
+
+
+def test_key_times_recreated_bundle_not_from_stale_cache(v):
+    v.key_times("stg--api")
+    v.delete_bundle("stg--api")
+    v.create_bundle("stg--api", {"app__A": "1", "app__B": "2"})                        # same content, version 1 again
+    t = _created(v, "stg--api")
+    assert v.key_times("stg--api") == ("1", {"app__A": kt(t["1"], t["1"]), "app__B": kt(t["1"], t["1"])})
+
+
+def test_key_times_walk_limit(v, monkeypatch):
+    import usm.providers.base as base
+    monkeypatch.setattr(base, "KEY_TIMES_MAX_VERSIONS", 2)
+    for i in range(4):                                                                  # v2..v5 change only A
+        v.set_key("stg--api", "app__A", f"x{i}", must_exist=True, expect_version=None)
+    t = _created(v, "stg--api")
+    _, times = v.key_times("stg--api")
+    assert times == {"app__A": kt(t["5"], t["3"], True, False), "app__B": kt(t["3"], t["3"], False, False)}
+
+
+def test_bundle_times_and_created(v):
+    v.set_key("stg--api", "app__A", "x", must_exist=True, expect_version=None)
+    t = _created(v, "stg--api")
+    assert v.bundle_times() == {"stg--api": t["2"]}
+    assert [(b.created, b.updated) for b in v.list_bundles()] == [(t["1"], t["2"])]

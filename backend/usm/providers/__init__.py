@@ -5,6 +5,7 @@ PROVIDERS = {
     "gcp": ("usm.providers.gcp", "GCPSecretManager"),
     "azure": ("usm.providers.azure", "AzureKeyVault"),
     "aws": ("usm.providers.aws", "AWSSecretsManager"),
+    "openbao": ("usm.providers.openbao", "OpenBaoKV"),
     "memory": ("usm.providers.memory", "MemoryVault"),
 }
 

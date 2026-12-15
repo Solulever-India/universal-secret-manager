@@ -72,6 +72,22 @@ def test_browse_never_returns_values(admin):
     assert admin.get("/api/vaults/nope/bundles").status_code == 404
 
 
+def test_last_modified_times(admin, users):
+    viewer = users[1]
+    times = viewer.get(f"{V}/bundle-times")
+    assert times.status_code == 200 and times.json()["stg--api"]
+    r = viewer.get(f"{V}/bundles/stg--api/key-times")
+    assert r.status_code == 200
+    body = r.json()
+    assert set(body["keys"]) == {"api-secret__DB_PASSWORD", "api-secret__TOKEN"}
+    assert all(k["modified"] and k["created"] and k["created"] <= k["modified"]
+               and isinstance(k["modified_exact"], bool) and isinstance(k["created_exact"], bool) for k in body["keys"].values())
+    assert all(b["created"] for b in viewer.get(f"{V}/bundles").json())
+    assert_no_values(r.text + times.text, SEEDED)
+    assert admin.get(f"{V}/bundles/not-managed/key-times").status_code == 409
+    assert client().get(f"{V}/bundle-times").status_code == 401
+
+
 def test_csrf_required(admin):
     c = client("admin@example.com")
     del c.headers["x-csrf-token"]

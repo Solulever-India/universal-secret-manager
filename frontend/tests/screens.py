@@ -44,6 +44,17 @@ with sync_playwright() as p:
         page.fill("input[type=email]", "admin@example.com"); page.click("text=Sign in (dev)")
         page.wait_for_selector("text=stg--api"); page.screenshot(path=f"{OUT}/{name}-2-bundles.png", full_page=True)
         assert page.locator(".brow").count() == 3, "explorer should list all 3 test bundles"
+        page.click("[data-view=list]"); page.wait_for_selector(".btable")
+        assert page.locator(".brow.line").count() == 3 and page.locator(".bhead .sorth").count() == 4, "list view: 3 rows, 4 sortable columns"
+        assert page.locator(".brow.line .bcrt small").count() == 3 and page.locator(".brow.line .bmod small").count() == 3, "list view: created + modified dates"
+        page.click(".bhead .sorth[data-sort=name]")
+        assert page.locator(".brow.line .bfull").all_inner_texts() == ["prod--api", "stg--api", "stg--web"], "list: name A-Z"
+        page.click(".bhead .sorth[data-sort=name]")
+        assert page.locator(".brow.line .bfull").first.inner_text() == "stg--web", "list: name Z-A"
+        page.click(".bhead .sorth[data-sort=modified]")
+        assert "▼" in page.inner_text(".bhead .sorth.on"), "date column should start newest first"
+        page.screenshot(path=f"{OUT}/{name}-2c-bundles-list.png", full_page=True)
+        page.click("[data-view=grid]"); page.wait_for_selector(".brows")
         assert page.locator(".env-rail").bounding_box()["y"] <= page.locator(".blist").bounding_box()["y"], "env selector rendered below the list"
         page.click(".rail-item:has-text('prod')")
         assert page.locator(".brow").count() == 1 and "env=prod" in page.url, "env rail did not filter to prod"
@@ -64,7 +75,17 @@ with sync_playwright() as p:
         page.click("#dlg-cancel"); page.goto(f"{URL}/#/v/test"); page.wait_for_selector("text=stg--api")
         page.fill("input.search", "stg api"); page.press("input.search", "Enter")
         page.wait_for_selector("text=DB_PASSWORD")
+        assert page.get_attribute(".khead .sorth.on", "data-sort") == "modified", "keys should sort by last modified by default"
+        page.wait_for_function("![...document.querySelectorAll('.ktable .tcell')].some(e => e.textContent === '…')")
+        n = page.locator(".ktable .krow").count()
+        assert page.locator(".ktable .kcrt").count() == n and page.locator(".ktable .kmod").count() == n, "created / modified column missing"
         page.screenshot(path=f"{OUT}/{name}-3-keys.png", full_page=True)
+        page.click(".khead .sorth[data-sort=name]")                       # the steps below expect name order (A-Z)
+        keys = page.locator(".krow .kname code").all_inner_texts()
+        assert keys == sorted(keys) and keys[0] == "DB_PASSWORD" and "▲" in page.inner_text(".khead .sorth.on"), f"name sort A-Z: {keys}"
+        page.click(".khead .sorth[data-sort=name]")
+        assert page.locator(".krow .kname code").all_inner_texts() == keys[::-1] and "▼" in page.inner_text(".khead .sorth.on"), "second click should reverse"
+        page.click(".khead .sorth[data-sort=name]")
         assert "seed-value" not in page.content(), "secret value visible in the page"
         page.click(".krow button:has-text('View') >> nth=0"); page.wait_for_selector("dialog[open]")
         page.fill("input[name=reason]", "UI smoke test"); page.click("#dlg-ok"); page.wait_for_selector("text=masked by default")
@@ -79,7 +100,7 @@ with sync_playwright() as p:
         page.click("#dlg-cancel")
 
         # key group (api-secret): view all, bulk edit, and delete of a scratch group
-        head = ".secret:has(.secret-head code:text-is('api-secret')) .secret-head .icon-btn"
+        head = ".secret-head:has(code:text-is('api-secret')) .icon-btn"
         items = menu_items(page, head)
         assert items == ["View values", "Edit values", "Delete group"], f"admin group menu: {items}"
         page.screenshot(path=f"{OUT}/{name}-4b-group-menu.png")
@@ -102,7 +123,7 @@ with sync_playwright() as p:
         page.wait_for_selector(f"text=EXTRA_{name.upper()}")
         page.click("button:has-text('Add key')"); page.fill("input[name=key]", "scratch__A"); page.fill("textarea[name=value]", "scratch-value")
         page.click("#dlg-ok"); page.wait_for_selector(".secret-head code:text-is('scratch')")
-        pick(page, ".secret:has(.secret-head code:text-is('scratch')) .secret-head .icon-btn", "Delete group")
+        pick(page, ".secret-head:has(code:text-is('scratch')) .icon-btn", "Delete group")
         page.fill("input[name=confirm]", "scratch"); page.click("#dlg-ok"); page.wait_for_selector("text=Deleted 1 keys of scratch")
         assert page.locator(".secret-head code:text-is('scratch')").count() == 0, "group still shown after delete"
         page.click("text=Versions"); page.wait_for_selector("text=current")

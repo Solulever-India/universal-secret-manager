@@ -1,14 +1,36 @@
 """Vault provider interface. A bundle = one vault secret holding a JSON object of key -> string value."""
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
+import logging
 import re
+import secrets
+import threading
 from abc import ABC, abstractmethod
+from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
 
 KEY_RE = re.compile(r"^[A-Za-z0-9_.-]{1,200}$")
 BUNDLE_RE = re.compile(r"^[A-Za-z0-9_-]{1,255}$")        # also a valid GCP / AWS / Azure secret name
+
+KEY_TIMES_MAX_VERSIONS = 50      # older versions are not read: keys unchanged that long show "on or before"
+KEY_TIMES_CACHE_SIZE = 500       # bundles whose key times are kept in memory
+READ_THREADS = 8
+UNREADABLE = ("destroyed", "disabled")
+_FP_KEY = secrets.token_bytes(32)  # per process: fingerprints tell whether a value changed without keeping the value
+log = logging.getLogger("usm")
+
+
+def _key_time(modified: tuple, created: tuple) -> dict:
+    return {"modified": modified[0], "modified_exact": modified[1], "created": created[0], "created_exact": created[1]}
+
+
+def _fingerprints(data: dict) -> dict[str, bytes]:
+    return {k: hmac.new(_FP_KEY, v.encode(), hashlib.sha256).digest()[:16] for k, v in data.items()}
 
 
 class ProviderError(Exception):
@@ -19,6 +41,7 @@ class ProviderError(Exception):
 class Bundle:
     name: str
     updated: datetime | None = None
+    created: datetime | None = None
 
 
 @dataclass
@@ -38,6 +61,8 @@ class VaultProvider(ABC):
     def __init__(self, cfg: dict):
         self.cfg = cfg
         self.bundle_filter = cfg.get("bundle_filter", "")   # e.g. "--": only bundles named <env>--<group>
+        self._kt_cache: OrderedDict[str, dict] = OrderedDict()
+        self._kt_lock = threading.Lock()
 
     # ---- what each vault implements -------------------------------------------------------------------------
     @abstractmethod
@@ -197,6 +222,107 @@ class VaultProvider(ABC):
         if version == current:
             raise ProviderError(f"version {version} is the current version that workloads read - it can never be deleted")
         self._destroy(bundle, version)
+
+    # ---- last-modified times (names and times only, never values) --------------------------------------------
+    def bundle_times(self) -> dict[str, datetime | None]:
+        """When each bundle last changed (its newest version). Vaults whose bundle list has no time override this."""
+        return {b.name: b.updated for b in self.list_bundles()}
+
+    def key_times(self, bundle: str) -> tuple[str, dict[str, dict]]:
+        """For each current key: when its value last changed ("modified") and when it was added ("created": newest
+        version it appeared in after being absent). Found by comparing versions from newest to oldest. *_exact=False
+        means "on or before": the walk hit an unreadable version or KEY_TIMES_MAX_VERSIONS.
+        Values are compared as per-process HMAC fingerprints; only fingerprints and times are cached."""
+        self.check_bundle(bundle)
+        data, ver = self._read(bundle)
+        now_fp = _fingerprints(data)
+        vers = self.versions(bundle)                                  # newest first (every provider sorts so)
+        idx = next((i for i, v in enumerate(vers) if v.id == ver), None)
+        if idx is None:
+            return ver, {k: _key_time((None, False), (None, False)) for k in data}
+        cur = vers[idx]
+        with self._kt_lock:
+            hit = self._kt_cache.get(bundle)
+        # a cache entry counts only for the same bundle incarnation: a deleted and re-created bundle restarts at version 1
+        if hit and hit["version"] == ver and hit["ver_created"] == cur.created and hit["fp"] == now_fp:
+            return ver, hit["times"]
+        known = {hit["version"]: hit} if hit else {}
+
+        cands, gap = [], False                          # readable older versions; gap = unreadable ones skipped before it
+        for v in vers[idx + 1:]:
+            if v.state in UNREADABLE:
+                gap = True
+                continue
+            cands.append((v, gap))
+            gap = False
+        end_exact = not gap and len(cands) <= KEY_TIMES_MAX_VERSIONS
+        cands = cands[:KEY_TIMES_MAX_VERSIONS]
+
+        mod: dict[str, tuple] = {}
+        crt: dict[str, tuple] = {}
+        p_mod, p_crt = set(data), set(data)             # still unresolved; p_mod is always a subset of p_crt
+        newer_time, skipped = cur.created, False
+        for start in range(0, len(cands), READ_THREADS):
+            chunk = cands[start:start + READ_THREADS]
+            stop = next((j for j, (v, _) in enumerate(chunk)
+                         if v.id in known and known[v.id]["ver_created"] == v.created), None)
+            to_read = chunk if stop is None else chunk[:stop]
+            for (v, g), fp in zip(to_read, self._read_fingerprints(bundle, [v.id for v, _ in to_read])):
+                if fp is None:                          # unreadable after all: compare across it, mark inexact
+                    skipped = True
+                    continue
+                at = (newer_time, not (g or skipped))
+                skipped = False
+                for k in [k for k in p_crt if k not in fp]:     # absent in the older version: added in the newer one
+                    crt[k] = mod[k] = at
+                    p_crt.discard(k)
+                    p_mod.discard(k)
+                for k in [k for k in p_mod if fp[k] != now_fp[k]]:
+                    mod[k] = at                         # value changed in the newer version
+                    p_mod.discard(k)
+                newer_time = v.created
+                if not p_crt:
+                    break
+            if p_crt and stop is not None:              # reached the version cached last time: reuse its result
+                v, g = chunk[stop]
+                old, at = known[v.id], (newer_time, not (g or skipped))
+                for k in p_crt:
+                    if k not in old["fp"]:
+                        crt[k] = mod[k] = at
+                        continue
+                    crt[k] = old["created"][k]
+                    if k in p_mod:
+                        mod[k] = old["modified"][k] if old["fp"][k] == now_fp[k] else at
+                p_crt, p_mod = set(), set()
+            if not p_crt:
+                break
+        end = (newer_time, end_exact and not skipped)   # same key (and value) in the oldest version read
+        for k in p_crt:
+            crt[k] = end
+        for k in p_mod:
+            mod[k] = end
+
+        times = {k: _key_time(mod[k], crt[k]) for k in data}
+        with self._kt_lock:
+            self._kt_cache[bundle] = {"version": ver, "ver_created": cur.created, "fp": now_fp,
+                                      "modified": mod, "created": crt, "times": times}
+            self._kt_cache.move_to_end(bundle)
+            while len(self._kt_cache) > KEY_TIMES_CACHE_SIZE:
+                self._kt_cache.popitem(last=False)
+        return ver, times
+
+    def _read_fingerprints(self, bundle: str, version_ids: list[str]) -> list[dict | None]:
+        """Fingerprints of several versions, read in parallel. None = that version could not be read."""
+        def one(vid: str) -> dict | None:
+            try:
+                return _fingerprints(self._read(bundle, vid)[0])
+            except Exception as e:  # noqa: BLE001 - SDK errors differ per vault; message never holds a value
+                log.warning("key times: %s version %s not readable: %s", bundle, vid, type(e).__name__)
+                return None
+        if not version_ids:
+            return []
+        with ThreadPoolExecutor(min(READ_THREADS, len(version_ids))) as ex:
+            return list(ex.map(one, version_ids))
 
     def key_diff(self, bundle: str, version: str) -> tuple[list[str], list[str], list[str]]:
         """Keys (names only) added / removed / changed between `version` and its predecessor."""
