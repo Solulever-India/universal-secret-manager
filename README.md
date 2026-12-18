@@ -95,6 +95,14 @@ For a lighter setting, `allow_empty_bundle_delete: true` lets admins delete only
 
 Before the delete, the current version is stored encrypted in the database. Admins can restore it under **Settings → Deleted bundles**. Older versions are not kept. Every delete and restore is in the audit log.
 
+### Renaming
+
+Editors can rename a key (**Rename** on its row) or a key group (**Rename group** in the group menu: every `<old>__*` key becomes `<new>__*`). Each rename is ONE new version with the same values; it is refused if a new name already exists or the bundle changed since the page was loaded. Keys without a prefix are not a group and are renamed one by one. In a prod environment (same rule as for deletes) renaming keys and groups needs the admin role.
+
+Renaming a whole bundle is off by default. To allow it for a vault, set `allow_bundle_rename: true` on that vault (it also needs the backup key and a vault that can create and delete bundles). Admins then see **Rename bundle** in the bundle menu. The vault cannot rename, so the console creates the new bundle with the current keys (version 1, older versions are not copied), reads it back, keeps the same encrypted backup as a delete and deletes the old bundle. The new name stays in the same environment, prod environments are always refused, and the admin types the current name and a reason. If the old bundle cannot be deleted, both bundles stay and the error and the audit log say so.
+
+Workloads that read the old key, group or bundle name break until their ExternalSecret (or other reader) is updated. Every rename is in the audit log with the old and new names and the reason.
+
 Run **one instance per trust boundary**, e.g. separate instances for non-prod and prod, each with credentials that can reach only its own vault.
 
 ### Vault permissions

@@ -21,8 +21,8 @@ from starlette.middleware.sessions import SessionMiddleware
 from usm import config
 from usm.db import DB, RANK, ROLES
 from usm.providers import ProviderError, make_provider
-from usm.providers.base import KEY_RE
-from usm.policy import delete_refusal
+from usm.providers.base import KEY_RE, RenameError
+from usm.policy import delete_refusal, rename_off_reason, rename_refusal, rename_role
 
 S = config.load()
 db = DB(S.database_url)
@@ -207,11 +207,16 @@ def bundle_create_role(vid: str) -> str | None:
     return role if role in ROLES and vid in VAULTS and VAULTS[vid][1].can_create_bundles else None
 
 
+def bundle_rename_off(vid: str) -> str | None:
+    p = VAULTS[vid][1]
+    return rename_off_reason(VAULT_CFG[vid], p.can_create_bundles, p.can_delete_bundles, FERNET is not None)
+
+
 @app.get("/api/vaults")
 async def list_vaults(user: User = Depends(needs("viewer"))):
     ok = [{"id": vid, "label": label, "location": p.location(), "kind": p.kind, "can_destroy_versions": p.can_destroy_versions,
            "can_delete_bundles": bundle_delete_mode(vid) == "full", "bundle_delete": bundle_delete_mode(vid),
-           "create_role": bundle_create_role(vid)}
+           "create_role": bundle_create_role(vid), "can_rename_bundles": bundle_rename_off(vid) is None}
           for vid, (label, p) in VAULTS.items()]
     return ok + [{"id": vid, "label": label, "location": err, "kind": "error"} for vid, (label, err) in VAULT_ERRORS.items()]
 
@@ -340,6 +345,42 @@ async def delete_key(request: Request, vid: str, bundle: str, key: str, body: Co
     return {"version": new}
 
 
+class RenameKey(BaseModel):
+    new_key: str
+    reason: str
+    expect_version: str = ""
+
+
+def check_reason(reason: str) -> str:
+    reason = reason.strip()
+    if len(reason) < 5:
+        raise HTTPException(400, "give a short reason (min 5 characters) - it goes into the audit log")
+    return reason
+
+
+def check_rename_role(request: Request, user: User, action: str, vid: str, bundle: str, key: str | None = None, **detail) -> None:
+    role = rename_role(bundle)
+    if not user.can(role):
+        db.audit(user.email, action, False, vid, bundle, key, client_ip=ip(request), reason=f"needs role '{role}' (prod environment)", **detail)
+        raise HTTPException(403, f"needs role '{role}' to rename in a prod environment")
+
+
+@app.post("/api/vaults/{vid}/bundles/{bundle}/keys/{key}/rename")
+async def rename_key(request: Request, vid: str, bundle: str, key: str, body: RenameKey, user: User = Depends(needs("editor"))):
+    new_key = body.new_key.strip()
+    check_rename_role(request, user, "rename_key", vid, bundle, key, new_key=new_key)
+    reason = check_reason(body.reason)
+    try:
+        new = vault(vid).rename_key(bundle, key, new_key, expect_version=body.expect_version or None)
+    except ProviderError as e:
+        db.audit(user.email, "rename_key", False, vid, bundle, key, body.expect_version, client_ip=ip(request),
+                 new_key=new_key, why=reason[:200], reason=str(e))
+        raise HTTPException(409, str(e))
+    db.audit(user.email, "rename_key", True, vid, bundle, key, body.expect_version, new, client_ip=ip(request),
+             new_key=new_key, why=reason[:200])
+    return {"version": new, "key": new_key}
+
+
 # ---- key groups (keys named <group>__<name>; group "" = keys without a prefix) -------------------------------
 GROUP_RE = re.compile(r"^[A-Za-z0-9_.-]{0,200}$")
 
@@ -428,6 +469,29 @@ async def delete_group(request: Request, vid: str, bundle: str, body: GroupDelet
     return {"version": new, "removed": removed}
 
 
+class GroupRename(BaseModel):
+    group: str
+    new_group: str
+    reason: str
+    expect_version: str = ""
+
+
+@app.post("/api/vaults/{vid}/bundles/{bundle}/group/rename")
+async def rename_group(request: Request, vid: str, bundle: str, body: GroupRename, user: User = Depends(needs("editor"))):
+    group, new_group = check_group(body.group), check_group(body.new_group.strip())
+    check_rename_role(request, user, "rename_group", vid, bundle, group=group, new_group=new_group)
+    reason = check_reason(body.reason)
+    try:
+        new, moves = vault(vid).rename_group(bundle, group, new_group, expect_version=body.expect_version or None)
+    except ProviderError as e:
+        db.audit(user.email, "rename_group", False, vid, bundle, None, body.expect_version, client_ip=ip(request),
+                 group=group, new_group=new_group, why=reason[:200], reason=str(e))
+        raise HTTPException(409, str(e))
+    db.audit(user.email, "rename_group", True, vid, bundle, None, body.expect_version, new, client_ip=ip(request),
+             group=group, new_group=new_group, keys=moves, why=reason[:200])
+    return {"version": new, "renamed": moves}
+
+
 @app.get("/api/vaults/{vid}/bundles/{bundle}/versions")
 async def versions(vid: str, bundle: str, user: User = Depends(needs("viewer"))):
     return [{"id": v.id, "created": v.created, "state": v.state} for v in provider_call(vault(vid).versions, bundle)]
@@ -502,6 +566,46 @@ async def delete_bundle(request: Request, vid: str, bundle: str, body: DeleteBun
     db.audit(user.email, "delete_bundle", True, vid, bundle, None, ver, client_ip=ip(request), why=reason[:200],
              keys=len(data), backup_id=backup_id)
     return {"ok": True, "backup_id": backup_id}
+
+
+class RenameBundle(BaseModel):
+    new_bundle: str
+    confirm: str
+    reason: str
+
+
+@app.post("/api/vaults/{vid}/bundles/{bundle}/rename")
+async def rename_bundle(request: Request, vid: str, bundle: str, body: RenameBundle, user: User = Depends(needs("admin"))):
+    """Vaults cannot rename: copy to the new name, check the copy, back up and delete the old bundle (same backup as
+    delete, restorable from Settings). Same rules as delete: vault opted in (allow_bundle_rename), never prod."""
+    p = vault(vid)
+    new_bundle = body.new_bundle.strip()
+    if refused := rename_refusal(bundle_rename_off(vid), bundle, new_bundle):
+        raise HTTPException(*refused)
+    if body.confirm != bundle:
+        raise HTTPException(400, "type the exact current bundle name to confirm")
+    reason = check_reason(body.reason)
+    backup_id = None
+
+    def backup(data: dict, ver: str) -> None:
+        nonlocal backup_id
+        if data:
+            backup_id = db.add_bundle_backup(vid, bundle, ver, len(data), FERNET.encrypt(json.dumps(data).encode()),
+                                             user.email, f"renamed to {new_bundle}: {reason}"[:500])
+    try:
+        data, ver, new_ver = p.rename_bundle(bundle, new_bundle, backup)
+    except ProviderError as e:
+        state = e.state if isinstance(e, RenameError) else "unchanged"
+        if backup_id:
+            db.set_backup_status(backup_id, "delete_failed")
+        db.audit(user.email, "rename_bundle", False, vid, bundle, client_ip=ip(request), new_bundle=new_bundle,
+                 state=state, why=reason[:200], reason=str(e))
+        raise HTTPException(409, str(e))
+    if backup_id:
+        db.set_backup_status(backup_id, "deleted")
+    db.audit(user.email, "rename_bundle", True, vid, bundle, None, ver, new_ver, client_ip=ip(request),
+             new_bundle=new_bundle, keys=len(data), backup_id=backup_id, why=reason[:200])
+    return {"bundle": new_bundle, "version": new_ver, "backup_id": backup_id}
 
 
 ENV_RE = re.compile(r"^[A-Za-z0-9_]+(-[A-Za-z0-9_]+)*$")

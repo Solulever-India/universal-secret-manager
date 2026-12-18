@@ -37,6 +37,14 @@ class ProviderError(Exception):
     """Shown to users as-is - must never contain a secret value."""
 
 
+class RenameError(ProviderError):
+    """A bundle rename stopped. state: 'unchanged' (only the old bundle exists) or 'both' (old and new exist)."""
+
+    def __init__(self, msg: str, state: str):
+        super().__init__(msg)
+        self.state = state
+
+
 @dataclass
 class Bundle:
     name: str
@@ -115,6 +123,50 @@ class VaultProvider(ABC):
             raise ProviderError(f"{bundle} already exists")
         return self._create(bundle, data)
 
+    def rename_bundle(self, bundle: str, new_bundle: str, before_delete) -> tuple[dict, str, str]:
+        """Vaults cannot rename: create new_bundle with the current content, read it back, run before_delete(data,
+        version) (the encrypted backup), then delete the old bundle. Returns (data, old version, new version).
+        Never leaves a silent half state: a failure raises RenameError saying which bundles exist."""
+        self.check_bundle(bundle)
+        self.check_bundle(new_bundle)
+        if not (self.can_create_bundles and self.can_delete_bundles):
+            raise ProviderError("this vault does not support creating and deleting bundles, so it cannot rename them")
+        data, ver = self._read(bundle)
+        new_ver = self.create_bundle(new_bundle, data)
+
+        def undo(why: str) -> RenameError:
+            try:
+                self._delete(new_bundle)
+            except Exception as e:  # noqa: BLE001 - SDK errors differ per vault; message never holds a value
+                return RenameError(f"{why}; removing the new copy {new_bundle} also failed ({e if isinstance(e, ProviderError) else type(e).__name__}) "
+                                   f"- both {bundle} and {new_bundle} exist now, {bundle} is unchanged: delete {new_bundle} by hand", "both")
+            return RenameError(f"{why}; the new copy {new_bundle} was removed again - {bundle} is unchanged", "unchanged")
+
+        try:
+            copy, _ = self._read(new_bundle)
+        except ProviderError as e:
+            raise undo(f"could not read back {new_bundle} ({e})")
+        if copy != data:
+            raise undo(f"{new_bundle} did not read back the same keys and values")
+        try:
+            _, now = self._read(bundle)
+        except ProviderError as e:
+            raise undo(f"could not re-read {bundle} ({e})")
+        if now != ver:
+            raise undo(f"{bundle} changed meanwhile (now version {now}, copied {ver}) - retry")
+        try:
+            before_delete(data, ver)
+        except Exception as e:  # noqa: BLE001 - e.g. the backup could not be stored: never delete without it
+            log.exception("rename %s -> %s: step before delete failed", bundle, new_bundle)
+            raise undo(f"the backup of {bundle} could not be stored ({type(e).__name__})")
+        try:
+            self._delete(bundle)
+        except Exception as e:  # noqa: BLE001
+            raise RenameError(f"created {new_bundle} (version {new_ver}) with the same keys, but deleting {bundle} failed "
+                              f"({e if isinstance(e, ProviderError) else type(e).__name__}) - both bundles exist now: "
+                              f"delete {bundle} once nothing reads it, or retry", "both")
+        return data, ver, new_ver
+
     # ---- shared logic (same for every vault) ----------------------------------------------------------------
     def check_bundle(self, bundle: str) -> None:
         if self.bundle_filter and self.bundle_filter not in bundle:
@@ -162,6 +214,23 @@ class VaultProvider(ABC):
         del data[key]
         return self._write(bundle, data)
 
+    def rename_key(self, bundle: str, key: str, new_key: str, *, expect_version: str | None) -> str:
+        """ONE new version where `key` is called `new_key`, same value."""
+        self.check_bundle(bundle)
+        if not KEY_RE.match(new_key):
+            raise ProviderError("new key name: letters, digits, _ . - only (max 200)")
+        if new_key == key:
+            raise ProviderError("the new name is the same as the current one - nothing changed")
+        data, ver = self._read(bundle)
+        if expect_version and ver != expect_version:
+            raise ProviderError(f"bundle changed meanwhile (now version {ver}, you opened {expect_version}) - reload and retry")
+        if key not in data:
+            raise ProviderError(f"key '{key}' does not exist in {bundle}")
+        if new_key in data:
+            raise ProviderError(f"key '{new_key}' already exists in {bundle}")
+        data[new_key] = data.pop(key)
+        return self._write(bundle, data)
+
     # ---- key groups: keys named <group>__<name>; group "" = keys without a prefix ----------------------------
     def reveal_group(self, bundle: str, group: str) -> tuple[dict, str]:
         """Values of every key in one group. Callers must check permission and audit it."""
@@ -201,6 +270,33 @@ class VaultProvider(ABC):
         for k in keys:
             del data[k]
         return self._write(bundle, data), keys
+
+    def rename_group(self, bundle: str, group: str, new_group: str, *, expect_version: str | None) -> tuple[str, dict[str, str]]:
+        """Every key <group>__x becomes <new_group>__x in ONE new version. Returns (version, {old: new})."""
+        self.check_bundle(bundle)
+        if not group:
+            raise ProviderError("keys without a prefix are not a named group and cannot be renamed - rename the keys one by one")
+        if not new_group:
+            raise ProviderError("the new group name is empty")
+        if new_group == group:
+            raise ProviderError("the new name is the same as the current one - nothing changed")
+        data, ver = self._read(bundle)
+        if expect_version and ver != expect_version:
+            raise ProviderError(f"bundle changed meanwhile (now version {ver}, you opened {expect_version}) - reload and retry")
+        keys = group_keys(data, group)
+        if not keys:
+            raise ProviderError(f"{bundle} has no keys in group {group_label(group)}")
+        moves = {k: new_group + k[len(group):] for k in keys}
+        bad = [n for n in moves.values() if not KEY_RE.match(n) or not in_group(n, new_group)]
+        if bad:
+            raise ProviderError(f"group name '{new_group}' gives invalid key names: {', '.join(bad[:5])}")
+        taken = sorted(n for n in moves.values() if n in data)
+        if taken:
+            raise ProviderError(f"{len(taken)} key{'s already exist' if len(taken) > 1 else ' already exists'} in {bundle}: "
+                                + ", ".join(taken[:10]) + " - nothing was renamed")
+        for old, new in moves.items():
+            data[new] = data.pop(old)
+        return self._write(bundle, data), moves
 
     def restore_version(self, bundle: str, version: str) -> str:
         """Make an old version current again (as a NEW version - history is never rewritten)."""

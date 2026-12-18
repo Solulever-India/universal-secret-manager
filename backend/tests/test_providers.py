@@ -183,3 +183,135 @@ def test_bundle_times_and_created(v):
     t = _created(v, "stg--api")
     assert v.bundle_times() == {"stg--api": t["2"]}
     assert [(b.created, b.updated) for b in v.list_bundles()] == [(t["1"], t["2"])]
+
+
+def test_rename_key(v):
+    assert v.rename_key("stg--api", "app__A", "app__Z", expect_version="1") == "2"
+    assert v.reveal("stg--api", "app__Z") == ("1", "2") and v.list_keys("stg--api")[0] == ["app__B", "app__Z"]
+    with pytest.raises(ProviderError, match="already exists"):
+        v.rename_key("stg--api", "app__Z", "app__B", expect_version=None)
+    for bad in ("bad key!", "", "a" * 201, "x/y"):
+        with pytest.raises(ProviderError, match="new key name"):
+            v.rename_key("stg--api", "app__Z", bad, expect_version=None)
+    with pytest.raises(ProviderError, match="changed meanwhile"):
+        v.rename_key("stg--api", "app__Z", "app__Y", expect_version="1")
+    with pytest.raises(ProviderError, match="does not exist"):
+        v.rename_key("stg--api", "app__NOPE", "app__Y", expect_version=None)
+    with pytest.raises(ProviderError, match="same as the current"):
+        v.rename_key("stg--api", "app__Z", "app__Z", expect_version=None)
+    assert v.list_keys("stg--api") == (["app__B", "app__Z"], "2")                       # refusals wrote nothing
+
+
+def test_rename_group(v):
+    v.set_key("stg--api", "PLAIN", "p", must_exist=False, expect_version=None)          # v2
+    v.set_key("stg--api", "svc__B", "x", must_exist=False, expect_version=None)         # v3
+    with pytest.raises(ProviderError, match="no prefix|not a named group"):
+        v.rename_group("stg--api", "", "grp", expect_version=None)
+    with pytest.raises(ProviderError, match="1 key already exists in stg--api: svc__B"):
+        v.rename_group("stg--api", "app", "svc", expect_version=None)
+    for bad in ("a__b", "a_", "bad name", "x/y"):
+        with pytest.raises(ProviderError, match="invalid key names"):
+            v.rename_group("stg--api", "app", bad, expect_version=None)
+    with pytest.raises(ProviderError, match="changed meanwhile"):
+        v.rename_group("stg--api", "app", "new", expect_version="1")
+    with pytest.raises(ProviderError, match="no keys in group"):
+        v.rename_group("stg--api", "nope", "new", expect_version=None)
+    with pytest.raises(ProviderError, match="same as the current"):
+        v.rename_group("stg--api", "app", "app", expect_version=None)
+    assert v.list_keys("stg--api")[1] == "3"
+    assert v.rename_group("stg--api", "app", "new", expect_version="3") == ("4", {"app__A": "new__A", "app__B": "new__B"})
+    assert v.reveal_group("stg--api", "new") == ({"new__A": "1", "new__B": "2"}, "4")
+    assert v.list_keys("stg--api")[0] == ["PLAIN", "new__A", "new__B", "svc__B"]
+
+
+def test_rename_bundle(v):
+    seen = []
+    assert v.rename_bundle("stg--api", "stg--svc", lambda d, ver: seen.append((d, ver))) == ({"app__A": "1", "app__B": "2"}, "1", "1")
+    assert seen == [({"app__A": "1", "app__B": "2"}, "1")]
+    assert [b.name for b in v.list_bundles()] == ["stg--svc"]
+    assert v.reveal_group("stg--svc", "app")[0] == {"app__A": "1", "app__B": "2"}
+
+
+def test_rename_bundle_refusals_change_nothing(v):
+    v.create_bundle("stg--web", {"k": "v"})
+    called = []
+    with pytest.raises(ProviderError, match="already exists"):
+        v.rename_bundle("stg--api", "stg--web", called.append)
+    with pytest.raises(ProviderError, match="not a managed bundle"):
+        v.rename_bundle("stg--api", "plain", called.append)
+    with pytest.raises(ProviderError, match="not found"):
+        v.rename_bundle("stg--nope", "stg--x", called.append)
+    v.can_delete_bundles = False
+    with pytest.raises(ProviderError, match="cannot rename"):
+        v.rename_bundle("stg--api", "stg--x", called.append)
+    assert not called and [b.name for b in v.list_bundles()] == ["stg--api", "stg--web"]
+    assert v.list_keys("stg--api") == (["app__A", "app__B"], "1")
+
+
+def _fail_delete_of(v, monkeypatch, name):
+    real = v._delete
+
+    def delete(bundle):
+        if bundle == name:
+            raise ProviderError("not allowed: the vault account needs the permission secretmanager.secrets.delete")
+        real(bundle)
+    monkeypatch.setattr(v, "_delete", delete)
+
+
+def test_rename_bundle_delete_of_old_fails_reports_both(v, monkeypatch):
+    from usm.providers.base import RenameError
+    _fail_delete_of(v, monkeypatch, "stg--api")
+    called = []
+    with pytest.raises(RenameError) as e:
+        v.rename_bundle("stg--api", "stg--svc", lambda d, ver: called.append(ver))
+    assert e.value.state == "both" and called == ["1"]
+    assert "stg--api" in str(e.value) and "stg--svc" in str(e.value) and "secrets.delete" in str(e.value)
+    assert [b.name for b in v.list_bundles()] == ["stg--api", "stg--svc"]
+    assert v.list_keys("stg--api") == v.list_keys("stg--svc") == (["app__A", "app__B"], "1")
+
+
+def test_rename_bundle_bad_copy_is_removed(v, monkeypatch):
+    from usm.providers.base import RenameError
+    real = v._read
+    monkeypatch.setattr(v, "_read", lambda b, version="latest": ({"app__A": "x"}, "1") if b == "stg--svc" else real(b, version))
+    called = []
+    with pytest.raises(RenameError, match="did not read back") as e:
+        v.rename_bundle("stg--api", "stg--svc", called.append)
+    assert e.value.state == "unchanged" and not called
+    assert [b.name for b in v.list_bundles()] == ["stg--api"]
+    assert "'1'" not in str(e.value) and "'x'" not in str(e.value)
+
+
+def test_rename_bundle_bad_copy_and_cleanup_fails(v, monkeypatch):
+    from usm.providers.base import RenameError
+    real = v._read
+    monkeypatch.setattr(v, "_read", lambda b, version="latest": ({}, "1") if b == "stg--svc" else real(b, version))
+    _fail_delete_of(v, monkeypatch, "stg--svc")
+    with pytest.raises(RenameError, match="delete stg--svc by hand") as e:
+        v.rename_bundle("stg--api", "stg--svc", lambda d, ver: None)
+    assert e.value.state == "both" and [b.name for b in v.list_bundles()] == ["stg--api", "stg--svc"]
+
+
+def test_rename_bundle_backup_failure_keeps_old(v):
+    from usm.providers.base import RenameError
+
+    def backup(data, ver):
+        raise RuntimeError("db down")
+    with pytest.raises(RenameError, match="backup of stg--api could not be stored") as e:
+        v.rename_bundle("stg--api", "stg--svc", backup)
+    assert e.value.state == "unchanged" and [b.name for b in v.list_bundles()] == ["stg--api"]
+
+
+def test_rename_bundle_old_changed_meanwhile(v, monkeypatch):
+    from usm.providers.base import RenameError
+    real = v.create_bundle
+
+    def create(bundle, data):
+        out = real(bundle, data)
+        v.set_key("stg--api", "app__A", "changed", must_exist=True, expect_version=None)
+        return out
+    monkeypatch.setattr(v, "create_bundle", create)
+    with pytest.raises(RenameError, match="changed meanwhile") as e:
+        v.rename_bundle("stg--api", "stg--svc", lambda d, ver: None)
+    assert e.value.state == "unchanged" and [b.name for b in v.list_bundles()] == ["stg--api"]
+    assert v.list_keys("stg--api")[1] == "2"

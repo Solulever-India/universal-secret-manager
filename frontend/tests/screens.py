@@ -63,12 +63,13 @@ with sync_playwright() as p:
         assert page.locator(".brow").count() == 1, "multi-word search should match only stg--web"
         page.fill("input.search", "")
         items = menu_items(page, ".brow:has-text('stg--web') .icon-btn")
-        assert items == ["Open", "Add key", "Versions", "Delete bundle"], f"admin bundle menu: {items}"
+        assert items == ["Open", "Add key", "Versions", "Rename bundle", "Delete bundle"], f"admin bundle menu: {items}"
         bg = page.evaluate("getComputedStyle(document.querySelector('.menu-pop:not([hidden]) .menu-item.danger')).backgroundColor")
         assert bg in ("transparent", "rgba(0, 0, 0, 0)"), f"danger menu item is filled ({bg}), its label is unreadable"
         page.screenshot(path=f"{OUT}/{name}-2b-bundle-menu.png")
         page.keyboard.press("Escape"); assert page.locator(POP).count() == 0, "Esc did not close the menu"
-        assert "Delete bundle" not in menu_items(page, ".brow:has-text('prod--api') .icon-btn"), "prod bundle offers Delete"
+        prod_items = menu_items(page, ".brow:has-text('prod--api') .icon-btn")
+        assert "Delete bundle" not in prod_items and "Rename bundle" not in prod_items, f"prod bundle offers {prod_items}"
         page.keyboard.press("Escape")
         pick(page, ".brow:has-text('stg--web') .icon-btn", "Add key"); page.wait_for_selector("dialog[open] >> text=Add key to stg--web")
         assert "add=1" not in page.url, "?add=1 left in the URL"
@@ -102,7 +103,7 @@ with sync_playwright() as p:
         # key group (api-secret): view all, bulk edit, and delete of a scratch group
         head = ".secret-head:has(code:text-is('api-secret')) .icon-btn"
         items = menu_items(page, head)
-        assert items == ["View values", "Edit values", "Delete group"], f"admin group menu: {items}"
+        assert items == ["View values", "Edit values", "Rename group", "Delete group"], f"admin group menu: {items}"
         page.screenshot(path=f"{OUT}/{name}-4b-group-menu.png")
         page.keyboard.press("Escape")
         pick(page, head, "View values"); page.fill("input[name=reason]", "UI group view"); page.click("#dlg-ok")
@@ -123,9 +124,25 @@ with sync_playwright() as p:
         page.wait_for_selector(f"text=EXTRA_{name.upper()}")
         page.click("button:has-text('Add key')"); page.fill("input[name=key]", "scratch__A"); page.fill("textarea[name=value]", "scratch-value")
         page.click("#dlg-ok"); page.wait_for_selector(".secret-head code:text-is('scratch')")
-        pick(page, ".secret-head:has(code:text-is('scratch')) .icon-btn", "Delete group")
-        page.fill("input[name=confirm]", "scratch"); page.click("#dlg-ok"); page.wait_for_selector("text=Deleted 1 keys of scratch")
-        assert page.locator(".secret-head code:text-is('scratch')").count() == 0, "group still shown after delete"
+        page.goto(f"{URL}/#/v/test/b/prod--api"); page.wait_for_selector(".krow")
+        assert page.locator(".krow button:has-text('Rename')").count() == 1, "admin: Rename missing in prod"
+        assert "Rename group" in menu_items(page, ".secret-head .icon-btn >> nth=0"), "admin: Rename group missing in prod"
+        page.keyboard.press("Escape"); page.goto(f"{URL}/#/v/test/b/stg--api"); page.wait_for_selector(".secret-head code:text-is('scratch')")
+        page.click(".krow:has(code[title='scratch__A']) button:has-text('Rename')")
+        page.wait_for_selector("dialog[open] >> text=Workloads reading the old key name break until their ExternalSecret is updated")
+        page.fill("input[name=new_key]", "scratch__B"); page.fill("input[name=reason]", "UI rename key")
+        page.screenshot(path=f"{OUT}/{name}-4e-rename-key.png"); page.click("#dlg-ok")
+        page.wait_for_selector("text=Renamed scratch__A → scratch__B"); page.wait_for_selector(".krow code[title='scratch__B']")
+        assert page.locator(".krow code[title='scratch__A']").count() == 0, "old key name still shown after rename"
+        pick(page, ".secret-head:has(code:text-is('scratch')) .icon-btn", "Rename group")
+        page.wait_for_selector("dialog[open] >> text=Workloads reading the old key name break until their ExternalSecret is updated")
+        page.fill("input[name=new_group]", "scratchx"); page.fill("input[name=reason]", "UI rename group")
+        page.screenshot(path=f"{OUT}/{name}-4f-rename-group.png"); page.click("#dlg-ok")
+        page.wait_for_selector(".secret-head code:text-is('scratchx')")
+        assert page.locator(".secret-head code:text-is('scratch')").count() == 0, "old group still shown after rename"
+        pick(page, ".secret-head:has(code:text-is('scratchx')) .icon-btn", "Delete group")
+        page.fill("input[name=confirm]", "scratchx"); page.click("#dlg-ok"); page.wait_for_selector("text=Deleted 1 keys of scratchx")
+        assert page.locator(".secret-head code:text-is('scratchx')").count() == 0, "group still shown after delete"
         page.click("text=Versions"); page.wait_for_selector("text=current")
         page.screenshot(path=f"{OUT}/{name}-5-versions.png", full_page=True)
         page.goto(f"{URL}/#/users"); page.wait_for_selector("table >> text=admin@example.com")
@@ -153,6 +170,15 @@ with sync_playwright() as p:
         page.fill("[name=key]", "app__K"); page.fill("textarea[name=value]", "ui-created-value")
         page.screenshot(path=f"{OUT}/{name}-7d-new-bundle.png"); page.click("#dlg-ok")
         page.wait_for_selector(f"text=Created uitest--b{name}"); page.wait_for_selector(".krow >> text=K")
+        page.goto(f"{URL}/#/v/test?env=uitest"); page.wait_for_selector(f".brow:has-text('uitest--b{name}')")
+        pick(page, f".brow:has-text('uitest--b{name}') .icon-btn", "Rename bundle")
+        page.wait_for_selector(f"dialog[open] >> text=Workloads reading uitest--b{name} break")
+        page.fill("dialog [name=group]", f"r{name}"); page.fill("input[name=reason]", "UI rename bundle")
+        page.fill("input[name=confirm]", f"uitest--b{name}"); page.screenshot(path=f"{OUT}/{name}-7f-rename-bundle.png"); page.click("#dlg-ok")
+        page.wait_for_selector(f"text=Renamed uitest--b{name} → uitest--r{name}")
+        page.wait_for_selector(f".brow:has-text('uitest--r{name}')")
+        assert page.locator(f".brow:has-text('uitest--b{name}')").count() == 0, "old bundle still listed after rename"
+        page.goto(f"{URL}/#/v/test/b/uitest--r{name}"); page.wait_for_selector(".krow >> text=K")
         page.click(".krow button:has-text('Delete')"); page.fill("input[name=confirm]", "app__K"); page.click("#dlg-ok")
         page.wait_for_selector("text=This bundle has no keys yet")
         page.goto(f"{URL}/#/v/test?env=uitest"); page.wait_for_selector(".list-head button:has-text('Delete environment')")
@@ -184,8 +210,8 @@ with sync_playwright() as p:
         page.close()
 
     # role checks in the browser: viewer = names only, editor = add/update only (users created by the API tests)
-    expect = {"viewer@example.com": {"new": 0, "bundle": ["Open", "Versions"], "group": [], "View": 0, "Update": 0, "Delete": 0, "Add key": 0},
-              "editor@example.com": {"new": 1, "bundle": ["Open", "Add key", "Versions"], "group": ["Edit values"], "View": 0, "Update": 1, "Delete": 0, "Add key": 1}}
+    expect = {"viewer@example.com": {"new": 0, "bundle": ["Open", "Versions"], "group": [], "View": 0, "Update": 0, "Rename": 0, "Delete": 0, "Add key": 0},
+              "editor@example.com": {"new": 1, "bundle": ["Open", "Add key", "Versions"], "group": ["Edit values", "Rename group"], "View": 0, "Update": 1, "Rename": 1, "Delete": 0, "Add key": 1}}
     for email, want in expect.items():
         page = browser.new_page(viewport={"width": 1366, "height": 850})
         page.goto(f"{URL}/#/login"); page.wait_for_selector("text=DEV LOGIN")
@@ -197,9 +223,14 @@ with sync_playwright() as p:
         page.click("text=stg--api"); page.wait_for_selector("text=DB_PASSWORD")
         got["group"] = menu_items(page, ".secret-head .icon-btn >> nth=0") if page.locator(".secret-head .icon-btn").count() else []
         page.keyboard.press("Escape")
-        for b in ("View", "Update", "Delete", "Add key"):
+        for b in ("View", "Update", "Rename", "Delete", "Add key"):
             got[b] = int(page.locator(f".krow button:has-text('{b}'), .toolbar button:has-text('{b}')").count() > 0)
         assert page.locator("button:has-text('Delete bundle')").count() == 0, f"{email}: Delete bundle shown"
+        page.goto(f"{URL}/#/v/test/b/prod--api"); page.wait_for_selector(".krow")
+        prod = {"rename": page.locator(".krow button:has-text('Rename')").count(),
+                "group": menu_items(page, ".secret-head .icon-btn >> nth=0") if page.locator(".secret-head .icon-btn").count() else []}
+        page.keyboard.press("Escape")
+        assert prod["rename"] == 0 and "Rename group" not in prod["group"], f"{email}: rename offered in prod: {prod}"
         assert got == want, f"{email}: got {got}, expected {want}"
         assert page.locator("nav a:has-text('Users')").is_hidden() and page.locator("nav a:has-text('Audit')").is_hidden()
         page.screenshot(path=f"{OUT}/role-{email.split('@')[0]}-keys.png", full_page=True)

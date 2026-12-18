@@ -52,6 +52,7 @@ const ICONS = {
   chevron: '<path d="M9 6l6 6-6 6"/>',
   check: '<circle cx="12" cy="12" r="9"/><path d="M8 12l3 3 5-6"/>',
   alert: '<path d="M12 3l10 18H2z"/><path d="M12 10v5M12 18h.01"/>',
+  rename: '<path d="M4 17h9M4 7h16"/><path d="M15 12h5"/><path d="M17 15l3-3-3-3"/>',
 };
 function icon(name) {
   const s = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -190,6 +191,27 @@ function deleteBundleFlow(vid, bundle, after, isEmpty = false) {
     "Delete bundle", async (v) => {
       await api("POST", `/api/vaults/${enc(vid)}/bundles/${enc(bundle)}/delete`, { confirm: v.confirm.trim(), reason: v.reason.trim() });
       closeModal(); toast(isEmpty ? `Deleted ${bundle}.` : `Deleted ${bundle}. A backup was kept.`); after();
+    }, { danger: true });
+}
+
+const RENAME_WARN = "Workloads reading the old key name break until their ExternalSecret is updated.";
+// Rename a whole bundle: admin only, same environment, never prod. The vault cannot rename, so the server copies it,
+// checks the copy and deletes the old bundle (with the same encrypted backup as Delete bundle).
+function renameBundleFlow(vid, bundle, after) {
+  const env = envOf(bundle);
+  modal(`Rename bundle ${bundle}`, [
+    { node: h("p", { class: "alert" }, icon("alert"), h("span", {}, `Workloads reading ${bundle} break until their ExternalSecret is updated to the new name.`)) },
+    { node: h("p", { class: "muted" }, "The bundle is copied to the new name as version 1 and the old bundle is deleted. Older versions are not copied; an encrypted copy of the old bundle is kept in Settings → Deleted bundles.") },
+    { node: h("label", {}, "New name", h("span", { class: "inline" }, h("code", { class: "pfx" }, `${env}--`),
+      h("input", { name: "group", class: "full", value: groupOf(bundle), autocomplete: "off", spellcheck: "false" }))) },
+    { name: "reason", label: "Why are you renaming it?", placeholder: "e.g. TICKET-123 align with service name" },
+    { name: "confirm", label: "Type the current bundle name to confirm", placeholder: bundle }],
+    "Rename bundle", async (v) => {
+      const g = v.group.trim();
+      if (!NAME_PART.test(g)) throw new Error("group: letters, digits, _ and single - only");
+      const r = await api("POST", `/api/vaults/${enc(vid)}/bundles/${enc(bundle)}/rename`,
+        { new_bundle: `${env}--${g}`, confirm: v.confirm.trim(), reason: v.reason.trim() });
+      closeModal(); toast(`Renamed ${bundle} → ${r.bundle}.${r.backup_id ? " A backup of the old bundle was kept." : ""}`); after(r.bundle);
     }, { danger: true });
 }
 
@@ -385,6 +407,8 @@ async function viewBundles(vid, q) {
         { label: "Open", icon: "box", href },
         can("editor") && { label: "Add key", icon: "plus", href: `${href}?add=1` },
         { label: "Versions", icon: "history", href: `${href}/versions` },
+        can("admin") && v?.can_rename_bundles && e !== "other" && !isProdEnv(e) && { label: "Rename bundle", icon: "rename",
+          onclick: () => renameBundleFlow(vid, b.name, route) },
         can("admin") && v?.can_delete_bundles && !isProdEnv(e) && { label: "Delete bundle", icon: "trash", danger: true,
           onclick: () => deleteBundleFlow(vid, b.name, route) }]));
   };
@@ -574,6 +598,19 @@ function editGroupFlow(vid, bundle, group, b) {
   $("#dlg").addEventListener("cleanup", () => rows.forEach((r) => (r.val.value = "")), { once: true });
 }
 
+function renameGroupFlow(vid, bundle, group, n, b) {
+  modal(`Rename group ${group}`, [
+    { node: h("p", { class: "alert" }, icon("alert"), h("span", {}, RENAME_WARN)) },
+    { node: h("p", { class: "muted" }, `All ${n} key${n > 1 ? "s" : ""} ${group}__* become <new>__* with the same values, saved as ONE new version of ${bundle}. Refused if any new name already exists.`) },
+    { name: "new_group", label: "New group name", value: group },
+    { name: "reason", label: "Why are you renaming it?", placeholder: "e.g. TICKET-123 service renamed" }],
+    "Rename group", async (v) => {
+      const x = await api("POST", `/api/vaults/${enc(vid)}/bundles/${enc(bundle)}/group/rename`,
+        { group, new_group: v.new_group.trim(), reason: v.reason.trim(), expect_version: b.version });
+      closeModal(); toast(`Renamed ${Object.keys(x.renamed).length} keys ${group}__* → ${v.new_group.trim()}__* → version ${x.version}`); route();
+    }, { danger: true });
+}
+
 function deleteGroupFlow(vid, bundle, group, n, b) {
   modal(`Delete group ${groupLabel(group)}?`, [
     { node: h("p", { class: "alert" }, icon("alert"), h("span", {}, `All ${n} key${n > 1 ? "s" : ""} of this group are removed from ${bundle}. Workloads that read them fail on the next sync.`)) },
@@ -589,6 +626,7 @@ async function viewBundle(vid, bundle, q) {
   const [b, vaults] = await Promise.all([api("GET", `/api/vaults/${enc(vid)}/bundles/${enc(bundle)}`), api("GET", "/api/vaults")]);
   const base = `/api/vaults/${enc(vid)}/bundles/${enc(bundle)}`;
   const env = envOf(bundle);
+  const canRename = can(isProdEnv(env) ? "admin" : "editor");
 
   const setValue = (key, mode) => modal(mode === "create" ? `Add key to ${bundle}` : `Update ${key}`, [
       ...(mode === "create" ? [{ name: "key", label: "Key name", placeholder: "my-secret__DB_PASSWORD" }] : []),
@@ -612,6 +650,15 @@ async function viewBundle(vid, bundle, q) {
       { name: "confirm", label: "Type the key name to confirm" }], "Delete key", async (v) => {
       const r = await api("POST", `${base}/keys/${enc(key)}/delete`, { confirm: v.confirm.trim(), expect_version: b.version });
       closeModal(); toast(`Deleted ${key} → version ${r.version}`); route();
+    }, { danger: true });
+
+  const rename = (key) => modal(`Rename ${key}`, [
+      { node: h("p", { class: "alert" }, icon("alert"), h("span", {}, RENAME_WARN)) },
+      { node: h("p", { class: "muted" }, "Same value under the new name, saved as a new version. The previous version stays in the history.") },
+      { name: "new_key", label: "New key name", value: key },
+      { name: "reason", label: "Why are you renaming it?", placeholder: "e.g. TICKET-123 align with app config" }], "Rename key", async (v) => {
+      const r = await api("POST", `${base}/keys/${enc(key)}/rename`, { new_key: v.new_key.trim(), reason: v.reason.trim(), expect_version: b.version });
+      closeModal(); toast(`Renamed ${key} → ${r.key} → version ${r.version}`); route();
     }, { danger: true });
 
   const filter = searchBox("Filter keys…");
@@ -640,6 +687,7 @@ async function viewBundle(vid, bundle, q) {
           menu(`Actions for group ${groupLabel(sec)}`, [
             ME.can_reveal && { label: "View values", icon: "eye", onclick: () => revealGroupFlow(vid, bundle, sec) },
             can("editor") && { label: "Edit values", icon: "edit", onclick: () => editGroupFlow(vid, bundle, sec, b) },
+            canRename && sec && { label: "Rename group", icon: "rename", onclick: () => renameGroupFlow(vid, bundle, sec, ks.length, b) },
             can("admin") && { label: "Delete group", icon: "trash", danger: true, onclick: () => deleteGroupFlow(vid, bundle, sec, ks.length, b) }])),
         ...ks.map(([full, name]) => h("div", { class: "krow" },
           h("div", { class: "kname" }, h("code", { title: full }, name)),
@@ -649,6 +697,7 @@ async function viewBundle(vid, bundle, q) {
           h("div", { class: "acts" },
             ME.can_reveal ? btn({ class: "ghost sm", onclick: () => revealFlow(vid, bundle, full) }, "eye", "View") : "",
             can("editor") ? btn({ class: "ghost sm", onclick: () => setValue(full, "update") }, "edit", "Update") : "",
+            canRename ? btn({ class: "ghost sm", onclick: () => rename(full) }, "rename", "Rename") : "",
             can("admin") ? btn({ class: "ghost danger sm", onclick: () => del(full) }, "trash", "Delete") : "")))]))] : []));
     if (!list.children.length) list.append(empty(b.keys.length ? "search" : "inbox", b.keys.length ? "No keys match." : "This bundle has no keys yet."));
   };
@@ -722,9 +771,14 @@ async function viewVersions(vid, bundle) {
     h("div", { class: "card" }, h("table", {}, h("tr", {}, ["Version", "Created", "State", "Keys", ""].map((t) => h("th", {}, t))), rows)));
 }
 
+const renamedTo = (r) => {
+  const n = r.detail?.new_key || r.detail?.new_bundle || (r.detail?.new_group ? `${r.detail.new_group} (group)` : "");
+  return n ? `→ ${n}` : "";
+};
+
 async function viewAudit() {
   const rows = await api("GET", "/api/audit?limit=500");
-  const color = (a) => (/delete|destroy/.test(a) ? "err" : /reveal/.test(a) ? "warn" : /add|update|restore|set_user/.test(a) ? "primary" : "");
+  const color = (a) => (/delete|destroy/.test(a) ? "err" : /reveal/.test(a) ? "warn" : /add|update|restore|rename|set_user/.test(a) ? "primary" : "");
   const filter = searchBox("Filter by user, action, bundle…");
   const tbody = h("tbody");
   const render = () => {
@@ -735,7 +789,7 @@ async function viewAudit() {
         h("td", {}, h("span", { class: "pill " + (r.ok ? "ok" : "err") }, r.ok ? "ok" : "failed")),
         h("td", {}, h("code", {}, [r.bundle, r.key || (r.detail?.group != null ? `${groupLabel(r.detail.group)} (group)` : "")].filter(Boolean).join(" / ") || r.detail?.target || (r.detail?.env ? `${r.detail.env} (environment)` : ""))),
         h("td", {}, r.from_version || r.to_version ? `${r.from_version || "?"} → ${r.to_version || "-"}` : ""),
-        h("td", { class: "muted" }, r.detail?.why ? `why: ${r.detail.why}` : r.ok ? "" : r.detail?.reason || ""))));
+        h("td", { class: "muted" }, [renamedTo(r), r.detail?.why ? `why: ${r.detail.why}` : "", r.ok ? "" : r.detail?.reason || ""].filter(Boolean).join(" · ")))));
     labelTables(tbody);
   };
   filter.addEventListener("input", render); render();

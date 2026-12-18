@@ -399,3 +399,151 @@ def test_bundle_delete_and_restore(admin, users):
     assert admin.post(f"/api/deleted-bundles/{row['id']}/restore", json={"confirm": "stg--web"}).status_code == 404
     actions = [a["action"] for a in admin.get("/api/audit?limit=30").json()]
     assert "delete_bundle" in actions and "restore_bundle" in actions
+
+
+def test_rename_key_and_group(admin, users):
+    editor, viewer = users[0], client("viewer@example.com")             # earlier tests end the first viewer session
+    name = f"rn--k{secrets.token_hex(3)}"
+    vals = {"app__A": "rn-value-a-111", "app__B": "rn-value-b-222", "other__B": "rn-value-c-333", "PLAIN": "rn-value-d-444"}
+    assert editor.post(f"{V}/bundles", data={"bundle": name, "key": "app__A", "value": vals["app__A"]}).status_code == 200
+    b = f"{V}/bundles/{name}"
+    r = editor.post(f"{b}/group/update", json={"group": "", "values": {"PLAIN": vals["PLAIN"]}})
+    assert r.status_code == 200, r.text
+    for g in ("app", "other"):
+        assert editor.post(f"{b}/group/update", json={"group": g, "values": {f"{g}__B": vals[f"{g}__B"]}}).status_code == 200
+    ver = editor.get(b).json()["version"]
+    rk = lambda c, key="app__A", **j: c.post(f"{b}/keys/{key}/rename", json={"new_key": "app__Z", "reason": "e2e rename key", "expect_version": ver, **j})  # noqa: E731
+
+    assert rk(viewer).status_code == 403
+    nocsrf = client("editor@example.com"); del nocsrf.headers["x-csrf-token"]
+    assert rk(nocsrf).status_code == 400
+    assert rk(editor, reason="x").status_code == 400
+    assert rk(editor, new_key="bad key!").status_code == 409
+    r = rk(editor, new_key="app__B")
+    assert r.status_code == 409 and "already exists" in r.json()["error"]
+    r = rk(editor, expect_version="1")
+    assert r.status_code == 409 and "changed meanwhile" in r.json()["error"]
+    assert rk(editor, key="app__NOPE").status_code == 409
+    assert editor.get(b).json()["version"] == ver                                        # refusals wrote nothing
+    r = rk(editor)
+    assert r.status_code == 200 and r.json() == {"version": str(int(ver) + 1), "key": "app__Z"}, r.text
+    assert_no_values(r.text, vals.values())
+    ver = r.json()["version"]
+    assert editor.get(b).json()["keys"] == ["PLAIN", "app__B", "app__Z", "other__B"]
+    v = admin.post(f"{b}/keys/app__Z/reveal", json={"reason": "check renamed key"}).json()["value"]
+    assert v == vals["app__A"]
+
+    g = f"{b}/group/rename"
+    rg = lambda c, **j: c.post(g, json={"group": "app", "new_group": "svc", "reason": "e2e rename group", "expect_version": ver, **j})  # noqa: E731
+    assert rg(viewer).status_code == 403
+    assert rg(nocsrf).status_code == 400
+    assert rg(editor, reason="x").status_code == 400
+    r = rg(editor, group="")
+    assert r.status_code == 409 and "without a prefix" in r.json()["error"]
+    r = rg(editor, new_group="other")
+    assert r.status_code == 409 and "other__B" in r.json()["error"], r.text
+    assert rg(editor, new_group="a__b").status_code == 400
+    assert rg(editor, new_group="a_").status_code == 409
+    assert rg(editor, expect_version="1").status_code == 409
+    assert rg(editor, group="nope").status_code == 409
+    assert editor.get(b).json()["version"] == ver
+    r = rg(editor)
+    assert r.status_code == 200 and r.json()["renamed"] == {"app__B": "svc__B", "app__Z": "svc__Z"}, r.text
+    assert r.json()["version"] == str(int(ver) + 1)
+    assert editor.get(b).json()["keys"] == ["PLAIN", "other__B", "svc__B", "svc__Z"]
+    got = admin.post(f"{b}/group/reveal", json={"group": "svc", "reason": "check renamed group"}).json()["values"]
+    assert got == {"svc__B": vals["app__B"], "svc__Z": vals["app__A"]}
+
+    audit = admin.get("/api/audit?limit=60").json()
+    ok = {a["action"]: a for a in audit if a["ok"] and a["bundle"] == name and a["action"].startswith("rename_")}
+    assert ok["rename_key"]["key"] == "app__A" and ok["rename_key"]["detail"]["new_key"] == "app__Z"
+    assert ok["rename_key"]["detail"]["why"] == "e2e rename key"
+    assert ok["rename_group"]["detail"]["group"] == "app" and ok["rename_group"]["detail"]["new_group"] == "svc"
+    assert any(a["action"] == "rename_key" and not a["ok"] for a in audit)
+    assert_no_values(str(audit), vals.values())
+    assert admin.post(f"{b}/delete", json={"confirm": name, "reason": "cleanup after rename test"}).status_code == 200
+
+
+def test_rename_bundle(admin, users):
+    editor, _ = users
+    t = secrets.token_hex(3)
+    old, taken, new = f"rn--a{t}", f"rn--b{t}", f"rn--c{t}"
+    for n in (old, taken):
+        assert editor.post(f"{V}/bundles", data={"bundle": n, "key": "app__K", "value": f"rename-value-{n}"}).status_code == 200
+    assert next(v for v in admin.get("/api/vaults").json() if v["id"] == "test")["can_rename_bundles"] is True
+    rb = lambda c, src=old, **j: c.post(f"{V}/bundles/{src}/rename", json={"new_bundle": new, "confirm": src, "reason": "e2e rename bundle", **j})  # noqa: E731
+
+    assert rb(editor).status_code == 403
+    nocsrf = client("admin@example.com"); del nocsrf.headers["x-csrf-token"]
+    assert rb(nocsrf).status_code == 400
+    assert rb(admin, confirm="rn--wrong").status_code == 400
+    assert rb(admin, reason="x").status_code == 400
+    assert admin.post(f"{V}/bundles/{old}/rename", json={"new_bundle": new, "reason": "missing confirm"}).status_code == 422
+    for bad in (f"stg--c{t}", f"rnx--c{t}", "rn--", f"rn--a--{t}", "rn--bad name", old):
+        assert rb(admin, new_bundle=bad).status_code == 400, bad
+    r = admin.post(f"{V}/bundles/prod--api/rename", json={"new_bundle": "prod--api2", "confirm": "prod--api", "reason": "must be blocked"})
+    assert r.status_code == 403 and "prod" in r.json()["error"]
+    assert rb(admin, new_bundle="prod--x").status_code == 403
+    r = rb(admin, new_bundle=taken)
+    assert r.status_code == 409 and "already exists" in r.json()["error"]
+    assert rb(admin, src=f"rn--nope{t}").status_code == 409
+    names = {b["name"] for b in admin.get(f"{V}/bundles").json()}
+    assert {old, taken} <= names and new not in names and "prod--api" in names
+
+    r = rb(admin)
+    assert r.status_code == 200 and r.json()["bundle"] == new and r.json()["version"] == "1" and r.json()["backup_id"], r.text
+    names = {b["name"] for b in admin.get(f"{V}/bundles").json()}
+    assert new in names and old not in names
+    assert admin.get(f"{V}/bundles/{new}").json()["keys"] == ["app__K"]
+    v = admin.post(f"{V}/bundles/{new}/keys/app__K/reveal", json={"reason": "check renamed bundle"}).json()["value"]
+    assert v == f"rename-value-{old}"
+
+    listing = admin.get("/api/deleted-bundles")
+    row = next(d for d in listing.json() if d["id"] == r.json()["backup_id"])
+    assert row["bundle"] == old and row["status"] == "deleted" and row["key_count"] == 1 and new in row["reason"]
+    assert_no_values(listing.text, [f"rename-value-{old}"])
+    assert admin.post(f"/api/deleted-bundles/{row['id']}/restore", json={"confirm": old}).status_code == 200
+    assert admin.get(f"{V}/bundles/{old}").json()["keys"] == ["app__K"]
+
+    audit = admin.get("/api/audit?limit=60").json()
+    done = next(a for a in audit if a["action"] == "rename_bundle" and a["ok"] and a["bundle"] == old)
+    assert done["detail"]["new_bundle"] == new and done["detail"]["why"] == "e2e rename bundle"
+    assert done["detail"]["backup_id"] == row["id"] and done["to_version"] == "1"
+    failed = [a for a in audit if a["action"] == "rename_bundle" and not a["ok"]]
+    assert failed and all(a["detail"]["state"] == "unchanged" for a in failed)
+    assert_no_values(str(audit), [f"rename-value-{n}" for n in (old, taken)])
+    for n in (old, taken, new):
+        assert admin.post(f"{V}/bundles/{n}/delete", json={"confirm": n, "reason": "cleanup after rename test"}).status_code == 200
+
+
+def test_rename_in_prod_needs_admin(admin, users):
+    editor, _ = users
+    b = f"{V}/bundles/prod--api"
+    ver = lambda: admin.get(b).json()["version"]                                        # noqa: E731
+    r = editor.post(f"{b}/keys/api-secret__DB_PASSWORD/rename", json={"new_key": "api-secret__DB_PASS", "reason": "editor in prod", "expect_version": ver()})
+    assert r.status_code == 403 and "prod" in r.json()["error"], r.text
+    r = editor.post(f"{b}/group/rename", json={"group": "api-secret", "new_group": "api", "reason": "editor in prod", "expect_version": ver()})
+    assert r.status_code == 403 and "prod" in r.json()["error"], r.text
+    assert admin.get(b).json()["keys"] == ["api-secret__DB_PASSWORD"]
+
+    r = admin.post(f"{b}/keys/api-secret__DB_PASSWORD/rename", json={"new_key": "api-secret__DB_PASS", "reason": "admin in prod", "expect_version": ver()})
+    assert r.status_code == 200, r.text
+    r = admin.post(f"{b}/group/rename", json={"group": "api-secret", "new_group": "api", "reason": "admin in prod", "expect_version": ver()})
+    assert r.status_code == 200 and r.json()["renamed"] == {"api-secret__DB_PASS": "api__DB_PASS"}, r.text
+    assert admin.post(f"{b}/group/rename", json={"group": "api", "new_group": "api-secret", "reason": "admin undo", "expect_version": ver()}).status_code == 200
+    assert admin.post(f"{b}/keys/api-secret__DB_PASS/rename", json={"new_key": "api-secret__DB_PASSWORD", "reason": "admin undo", "expect_version": ver()}).status_code == 200
+    assert admin.get(b).json()["keys"] == ["api-secret__DB_PASSWORD"]
+    v = admin.post(f"{b}/keys/api-secret__DB_PASSWORD/reveal", json={"reason": "check prod rename"}).json()["value"]
+    assert v == "seed-value-delta-000"
+
+    s = f"{V}/bundles/stg--api"
+    r = editor.post(f"{s}/keys/api-secret__TOKEN/rename", json={"new_key": "api-secret__TOKEN2", "reason": "editor in stg"})
+    assert r.status_code == 200, r.text
+    r = editor.post(f"{s}/keys/api-secret__TOKEN2/rename", json={"new_key": "api-secret__TOKEN", "reason": "editor undo"})
+    assert r.status_code == 200, r.text
+
+    audit = admin.get("/api/audit?limit=40").json()
+    denied = [a for a in audit if a["bundle"] == "prod--api" and a["action"] in ("rename_key", "rename_group") and not a["ok"]]
+    assert {a["action"] for a in denied} == {"rename_key", "rename_group"}
+    assert all("admin" in a["detail"]["reason"] and a["actor"] == "editor@example.com" for a in denied)
+    assert_no_values(str(audit), ["seed-value-delta-000"])

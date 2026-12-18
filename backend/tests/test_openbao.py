@@ -147,3 +147,14 @@ def test_errors_never_carry_values(bao):
     with pytest.raises(ProviderError) as e:
         v.set_key("stg--api", "app__A", "1", must_exist=True, expect_version=None)
     assert "1" not in str(e.value).replace("stg--api", "")
+
+
+def test_rename_key_group_and_bundle(bao):
+    v, fake = bao
+    assert v.rename_key("stg--api", "app__A", "app__Z", expect_version="1") == "2"
+    assert fake.store["stg--api"][-1] == {"app__B": "2", "app__Z": "1"}
+    assert v.rename_group("stg--api", "app", "svc", expect_version="2") == ("3", {"app__B": "svc__B", "app__Z": "svc__Z"})
+    seen = []
+    data, ver, new_ver = v.rename_bundle("stg--api", "stg--svc", lambda d, x: seen.append((d, x)))
+    assert (data, ver, new_ver) == ({"svc__B": "2", "svc__Z": "1"}, "3", "1") and seen == [(data, "3")]
+    assert "stg--api" not in fake.store and fake.store["stg--svc"] == [{"svc__B": "2", "svc__Z": "1"}]
